@@ -4,6 +4,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 )
 
 // testProcs is the GOMAXPROCS of every test process a run starts; 0 leaves each the machine's.
@@ -24,12 +25,19 @@ func Share(jobs int, memory int64) {
 	memLimit = max(memory, 0)
 }
 
-// testEnv is the environment a test process runs in: this one's, its share of the machine, and
-// extra.
+// testEnv is the environment a test process runs in: this one's, its share of the machine, every
+// build it makes -trimpath, and extra.
+//
+// The build cache keys a package of the main module by its directory, so a test that builds the
+// module compiles all of it again in a tree that has not built it, where Cover measured it in
+// another: a test that builds spin took 25 s in such a tree against 6 s, nearer its allowance
+// than its time. With -trimpath the key has no directory, and the build is a cache hit in every
+// tree (5 s). Added to the GOFLAGS this one has, which the environment's last GOFLAGS replaces.
 func testEnv(extra ...string) []string {
 	env := os.Environ()
 	if testProcs > 0 {
 		env = append(env, "GOMAXPROCS="+strconv.Itoa(testProcs))
 	}
+	env = append(env, "GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath"))
 	return append(env, extra...)
 }

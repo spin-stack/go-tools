@@ -59,6 +59,54 @@ func TestEachJobIsHeldToItsShareOfTheCores(t *testing.T) {
 	}
 }
 
+// Every build a test process makes is -trimpath, so that it is the same build, and a cache hit,
+// in every tree: a fixture whose test builds its own package and reads the build's settings. The
+// GOFLAGS this run has are kept beside it.
+func TestABuildATestMakesIsTheSameInEveryTree(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod":  "module example.com/builds\n\ngo 1.24\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+		"main_test.go": `package main
+
+import (
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestTheBuildHasNoDirectory(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "bin")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	said, err := exec.Command("go", "version", "-m", bin).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-trimpath=true", "-tags=marked"} {
+		if !strings.Contains(string(said), want) {
+			t.Fatalf("the build is not %s:\n%s", want, said)
+		}
+	}
+}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GOFLAGS", "-tags=marked")
+	c, err := Cover(t.Context(), dir, "2m", Slots(t.TempDir(), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ran := c.took["TestTheBuildHasNoDirectory"]; !ran || c.failing["TestTheBuildHasNoDirectory"] {
+		t.Errorf("the test's own build is not -trimpath with the run's GOFLAGS (ran: %t)", ran)
+	}
+}
+
 // Every way a test process is started holds it to its share: measuring coverage, asking a schema
 // binary, and building an edit alone.
 func TestEveryTestProcessIsHeldToItsShare(t *testing.T) {
