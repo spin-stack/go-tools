@@ -142,7 +142,7 @@ func TestARelease(t *testing.T) {
 		"the gate failed": {
 			answer: failed, found: true, also: "kvm.yml",
 			runs: []proven.Run{{Status: "completed", Conclusion: "success", URL: "kvm-ok"}},
-			want: proven.Verdict{Lines: []string{"::error::ci.yml did not pass on abc's tree (failure): ci-no", "kvm.yml passed on abc: kvm-ok"}},
+			want: proven.Verdict{Failed: []string{"ci.yml"}, Lines: []string{"::error::ci.yml did not pass on abc's tree (failure): ci-no", "kvm.yml passed on abc: kvm-ok"}},
 		},
 		"the second never ran": {
 			answer: passed, found: true, also: "kvm.yml",
@@ -151,7 +151,7 @@ func TestARelease(t *testing.T) {
 		"the second failed": {
 			answer: passed, found: true, also: "kvm.yml",
 			runs: []proven.Run{{Status: "completed", Conclusion: "failure", URL: "kvm-no"}, {Status: "completed", Conclusion: "success", URL: "kvm-old"}},
-			want: proven.Verdict{Lines: []string{"ci.yml passed on abc's tree: ci-ok", "::error::kvm.yml did not pass on abc (failure): kvm-no"}},
+			want: proven.Verdict{Failed: []string{"kvm.yml"}, Lines: []string{"ci.yml passed on abc's tree: ci-ok", "::error::kvm.yml did not pass on abc (failure): kvm-no"}},
 		},
 		"the second is still running": {
 			answer: passed, found: true, also: "kvm.yml",

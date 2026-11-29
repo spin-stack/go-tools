@@ -9,8 +9,9 @@
 //	go tool proven tests     every test the runs that answer for the commit logged, as JSON
 //
 // The repository is -repo or $GITHUB_REPOSITORY, the commit -sha or $GITHUB_SHA or HEAD, the token
-// $GH_TOKEN or $GITHUB_TOKEN, the API $GITHUB_API_URL or github.com's. The gate is -workflow,
-// ci.yml by default, and answers for a tree by its runs on a schedule or a dispatch (-events).
+// $GH_TOKEN or $GITHUB_TOKEN, the API $GITHUB_API_URL or github.com's. release dispatches with
+// $GH_DISPATCH_TOKEN when it is set. The gate is -workflow, ci.yml by default, and answers for a
+// tree by its runs on a schedule or a dispatch (-events).
 package main
 
 import (
@@ -87,6 +88,7 @@ func run(ctx context.Context, argv []string) error {
 	jobs := fs.String("jobs", "e2e-verify", "times: the jobs whose logs hold the tests' times, by the start of their name")
 	ran := fs.String("ran", "", "tree, release, tests, base: the jobs, by the start of their name and comma-separated, a run that passed must have run to success to answer for a tree; a gate that left one out proves nothing of it, and an older run on the tree is asked")
 	out := fs.String("out", "", "tests: the file the JSON is written to; stdout when empty")
+	rerun := fs.Duration("rerun", 0, "release: how long a run waited on that failed is given to be run again - a re-run of what lost its machine - before the release is refused; 0 refuses at once") // mutate-exempt: a re-run given a nanosecond is given none: no re-run starts in it
 	if err := fs.Parse(argv[1:]); err != nil {
 		return err
 	}
@@ -107,6 +109,9 @@ func run(ctx context.Context, argv []string) error {
 		API:   cmp.Or(os.Getenv("GITHUB_API_URL"), "https://api.github.com"),
 		Repo:  *repo,
 		Token: cmp.Or(os.Getenv("GH_TOKEN"), os.Getenv("GITHUB_TOKEN")),
+		// An app's token lives an hour and release waits for hours: it dispatches with this one
+		// and asks with the job's.
+		DispatchToken: os.Getenv("GH_DISPATCH_TOKEN"),
 	}
 	trees := proven.TreesOf(".", gh)
 	ev := strings.Split(*events, ",")
@@ -116,7 +121,7 @@ func run(ctx context.Context, argv []string) error {
 	case "base":
 		return base(ctx, gh, trees, *sha, *ref, *mainBranch, *workflow, ev, *limit, *depth, lanes(*ran))
 	case "release":
-		return release(ctx, gh, trees, *sha, *workflow, ev, *limit, *also, lanes(*ran), *mainBranch, *wait)
+		return release(ctx, gh, trees, *sha, *workflow, ev, *limit, *also, lanes(*ran), *mainBranch, *wait, *rerun)
 	case "times":
 		return times(ctx, gh, *workflow, *jobs, *limit)
 	case "flakes":
@@ -324,12 +329,17 @@ func base(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, ref, m
 // release refuses a commit the gates did not pass on, each refusal said for the workflow's log.
 // Given wait, it first makes the answers that are missing: each workflow with none on the commit
 // is dispatched on mainBranch, once, and the verdict is asked again when that run and any run of
-// also still going have finished, until wait is up. A run that failed is never dispatched again.
-func release(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, workflow string, events []string, limit int, also string, ran []string, mainBranch string, wait time.Duration) error {
+// also still going have finished, until wait is up. A run that failed is never dispatched again;
+// one that failed while it was waited on is given rerun to be run again, as its next attempt.
+func release(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, workflow string, events []string, limit int, also string, ran []string, mainBranch string, wait, rerun time.Duration) error {
 	deadline := time.Now().Add(wait)
 	// Each workflow dispatched: the runs it had on the commit before, so its new one is told apart.
 	before := map[string]map[int64]bool{}
-	for {
+	// What had failed at the first ask, which nothing waited on; and since when the verdict has
+	// refused for a run that failed later, zero while something is still coming.
+	var failedFirst []string
+	var refusedSince time.Time
+	for ask := 0; ; ask++ {
 		// Before the verdict: a run that finishes between the two is then in the verdict, rather
 		// than done and still missing from it.
 		done := map[string]bool{}
@@ -344,11 +354,24 @@ func release(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, wor
 		if err != nil {
 			return err
 		}
+		if ask == 0 {
+			failedFirst = v.Failed
+		}
 		waiting := false
 		if wait > 0 && !v.OK { // mutate-exempt: a wait of a nanosecond is no wait anyone asks for
 			if waiting, err = dispatchMissing(ctx, gh, v, before, done, sha, mainBranch, limit, wait); err != nil {
 				return err
 			}
+		}
+		// A re-run takes a minute to start: until it has, the run reads failed.
+		switch {
+		case waiting:
+			refusedSince = time.Time{}
+		case slices.ContainsFunc(v.Failed, func(w string) bool { return !slices.Contains(failedFirst, w) }):
+			if refusedSince.IsZero() {
+				refusedSince = time.Now()
+			}
+			waiting = time.Since(refusedSince) < rerun
 		}
 		if !waiting || !time.Now().Before(deadline) {
 			for _, line := range v.Lines {

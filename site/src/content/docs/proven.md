@@ -82,7 +82,8 @@ on its pull request's branch as the same tree.
 ```yaml title=".github/workflows/release.yml"
 - env:
     GH_TOKEN: ${{ github.token }}
-  run: go tool task release:green   # go tool proven release
+    GH_DISPATCH_TOKEN: ${{ steps.app.outputs.token }}
+  run: go tool task release:green   # go tool proven release -wait 3h -rerun 10m
 ```
 
 Refuses (exits 1) a commit the gate did not pass on, by tree, and a commit the lanes that run on
@@ -97,6 +98,16 @@ answer on the commit - never run there, or the gate's pass left a lane out - is 
 `-also` still going on the commit, has finished, or the wait is up. A run that failed is never
 dispatched again: running it until it passes would hide what it found, so a failure refuses as
 it did. The job needs `actions: write` to dispatch.
+
+`GH_DISPATCH_TOKEN` is what the dispatch is made with, `GH_TOKEN`'s when unset. GitHub sends no
+`workflow_run` for a run `GITHUB_TOKEN` started, so a workflow that re-runs what lost its spot
+machine never hears that run end: given a GitHub App's token, it does. That token lives an hour,
+and the wait is longer, so every ask after the dispatch is `GH_TOKEN`'s, the job's own.
+
+`-rerun 10m` gives a run the release waited on, and that then failed, that long to start its next
+attempt - the re-run of the jobs that lost their machine - before the release is refused; its next
+attempt is then the answer. A failure there already at the first ask refuses as before: nothing
+was waited on.
 
 ## times
 

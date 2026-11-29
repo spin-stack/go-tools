@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,11 @@ type fixture struct {
 	// GitHub's do not for a few seconds.
 	lag   int
 	later []ciRun
+	// attempts is what the dispatched run reads as on each ask after it is listed: a re-run
+	// makes it in_progress again, then its next attempt's conclusion.
+	attempts []ciRun
+	// dispatchToken is the token a dispatch must carry; the asks carry GH_TOKEN's.
+	dispatchToken string
 	// ciSkips is a ci.yml dispatch the API takes, its run skipping every lane; without it, refused.
 	ciSkips bool
 	asked   []string
@@ -84,12 +90,16 @@ func setup(t *testing.T) *fixture {
 	git("checkout", "-q", "-b", "pr", "HEAD~1")
 	git("commit", "-q", "--allow-empty", "-m", "rebased")
 	git("checkout", "-q", "main")
-	f := &fixture{main: []string{git("rev-parse", "main"), git("rev-parse", "main~1"), git("rev-parse", "main~2")}, pr: git("rev-parse", "pr")}
+	f := &fixture{main: []string{git("rev-parse", "main"), git("rev-parse", "main~1"), git("rev-parse", "main~2")}, pr: git("rev-parse", "pr"), dispatchToken: "tok"}
 	t.Chdir(root)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.asked = append(f.asked, r.URL.RequestURI())
-		assert.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
+		token := "tok"
+		if strings.HasSuffix(r.URL.Path, "/dispatches") {
+			token = f.dispatchToken
+		}
+		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
 		switch r.URL.Path {
 		case "/repos/o/r/actions/workflows/ci.yml/runs":
 			// As the API filters: status=success is the passed runs, status=completed every finished one.
@@ -106,14 +116,7 @@ func setup(t *testing.T) *fixture {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": runs})
 		case "/repos/o/r/actions/workflows/kvm.yml/runs":
-			if f.later != nil {
-				if f.lag == 0 {
-					f.kvm, f.later = append(f.later, f.kvm...), nil
-				} else {
-					f.lag--
-				}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": f.kvm})
+			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": f.kvmRuns()})
 		case "/repos/o/r/actions/runs/4/jobs":
 			_, _ = w.Write([]byte(`{"jobs": [{"id": 41, "name": "short", "conclusion": "success"}, {"id": 42, "name": "e2e-verify:1/1", "conclusion": "success", "html_url": "j42", "labels": ["runs-on/fleet=kvm"]}]}`))
 		case "/repos/o/r/actions/runs/7/jobs":
@@ -144,6 +147,7 @@ func setup(t *testing.T) *fixture {
 	t.Setenv("GITHUB_API_URL", srv.URL)
 	t.Setenv("GITHUB_REPOSITORY", "o/r")
 	t.Setenv("GH_TOKEN", "tok")
+	t.Setenv("GH_DISPATCH_TOKEN", "")
 	t.Setenv("GITHUB_OUTPUT", "")
 	t.Setenv("GITHUB_STEP_SUMMARY", "")
 	t.Setenv("GITHUB_SHA", "")
@@ -599,6 +603,81 @@ func TestReleaseNeverDispatchesARunThatFailed(t *testing.T) {
 	assert.NotContains(t, f.asked, "/repos/o/r/actions/workflows/ci.yml/dispatches")
 }
 
+// A dispatch is the app's when GH_DISPATCH_TOKEN is given, so that what re-runs a run that lost
+// its machine hears it end; every ask is GH_TOKEN's, which outlives the app's hour.
+func TestReleaseDispatchesWithTheDispatchToken(t *testing.T) {
+	f := setup(t)
+	fastPoll(t)
+	t.Setenv("GH_DISPATCH_TOKEN", "app")
+	f.dispatchToken = "app"
+	f.dispatched, f.dispatchedOn = "success", f.main[1]
+	var err error
+	stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "1m"}) })
+	require.NoError(t, err)
+	assert.Contains(t, f.asked, "/repos/o/r/actions/workflows/kvm.yml/dispatches")
+}
+
+// A dispatched run that failed and is then run again - its jobs that lost their spot machine, as
+// its next attempt - is waited for under -rerun: its next attempt is the answer. Without -rerun
+// the failure refuses at once.
+func TestReleaseWaitsForTheReRunOfARunThatFailed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rerun string
+		want  error
+		line  string
+	}{
+		"given a minute": {rerun: "1m", line: "kvm.yml passed on %s: k99\n"},
+		"given none":     {rerun: "0", want: errRefused, line: "::error::kvm.yml did not pass on %s (failure): k99\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			fastPoll(t)
+			f.dispatched, f.dispatchedOn = "failure", f.main[1]
+			run99 := ciRun{ID: 99, HeadSHA: f.main[1], Event: "workflow_dispatch", Status: "completed", Conclusion: "failure", URL: "k99"}
+			again, passed := run99, run99
+			again.Status, again.Conclusion = "in_progress", ""
+			passed.Conclusion = "success"
+			f.attempts = []ciRun{run99, run99, run99, again, again, passed}
+			var err error
+			out := stdout(t, func() {
+				err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "1m", "-rerun", tc.rerun})
+			})
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, "kvm.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1m0s\nci.yml passed on "+f.main[1]+"'s tree: u4\n"+fmt.Sprintf(tc.line, f.main[1]), out)
+		})
+	}
+}
+
+// -rerun is for a run the release waited on: a failure there at the first ask refuses at once,
+// as it did. And a re-run that never comes refuses once -rerun is up, not -wait.
+func TestReleaseGivesARerunOnlyToWhatItWaitedOn(t *testing.T) {
+	f := setup(t)
+	fastPoll(t)
+	f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[0], Event: "push", Status: "completed", Conclusion: "success", URL: "k9"}}
+	var err error
+	start := time.Now()
+	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[0], "-wait", "1h", "-rerun", "1h"}) })
+	require.ErrorIs(t, err, errRefused)
+	assert.Less(t, time.Since(start), time.Minute, "not the hour")
+	assert.Equal(t, "::error::ci.yml did not pass on "+f.main[0]+"'s tree (failure): u6\nkvm.yml passed on "+f.main[0]+": k9\n", out)
+
+	f = setup(t)
+	fastPoll(t)
+	f.dispatched, f.dispatchedOn = "failure", f.main[1]
+	start = time.Now()
+	stdout(t, func() {
+		err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "1h", "-rerun", "50ms"})
+	})
+	require.ErrorIs(t, err, errRefused)
+	took := time.Since(start)
+	assert.GreaterOrEqual(t, took, 50*time.Millisecond, "it gave the re-run its time")
+	assert.Less(t, took, time.Minute, "not the hour")
+}
+
 // A run still going is waited for, until -wait is up: then the release is refused with what it saw.
 func TestReleaseWaitsForARunStillGoingUntilTheWaitIsUp(t *testing.T) {
 	f := setup(t)
@@ -658,6 +737,20 @@ func TestReleaseIsRefusedWhenItsDispatchAnsweredNothing(t *testing.T) {
 	require.ErrorIs(t, err, errRefused)
 	assert.Less(t, time.Since(start), time.Minute, "not the hour")
 	assert.Equal(t, "ci.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1h0m0s\n::error::ci.yml passed on "+f.main[1]+"'s tree without running e2e-suites (u7): not a release's proof\nkvm.yml passed on "+f.main[1]+": k9\n", out)
+}
+
+// kvmRuns is kvm.yml's runs at this ask: the dispatched run once f.lag asks have passed, then
+// each of f.attempts in turn.
+func (f *fixture) kvmRuns() []ciRun {
+	switch {
+	case f.later != nil && f.lag == 0:
+		f.kvm, f.later = append(f.later, f.kvm...), nil
+	case f.later != nil:
+		f.lag--
+	case len(f.attempts) > 0 && len(f.kvm) > 0:
+		f.kvm[0], f.attempts = f.attempts[0], f.attempts[1:]
+	}
+	return f.kvm
 }
 
 // dispatchAPI answers a dispatch of kvm.yml, whose run f.later holds until f.lag asks have passed,
