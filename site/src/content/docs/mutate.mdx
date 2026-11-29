@@ -146,6 +146,13 @@ coverage: each of a package's tests alone, and each importer's tests together. A
 on its seed corpus, and an example each count as a test here. The edit is refused,
 and its line names the test that ran past its allowance, or the run, and the allowance.
 
+Every build a test makes, a test that runs `go build` or `go test` itself, is made with
+`-trimpath`, added to the `GOFLAGS` the run has. Each edit is asked in a copy of the module, and
+without it Go's build cache keys the module's packages by the copy's directory: a test that builds
+spin took about 6 seconds where it was measured and 25 in a copy that had not built it yet. With
+`-trimpath` every copy shares one cache (5 seconds), so a test's time where it is asked is the time
+it was measured in.
+
 A test's own allowance holds while the tests run one at a time. Once a package's parallel tests
 are let go together, each is slowed by the others, and only the run's allowance applies.
 `-timeout` is what no run may pass, and the bound of a run whose tests were not measured; `0` is
