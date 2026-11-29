@@ -285,6 +285,12 @@ func TestAnInstalledCommandRunsTheLatestReleasesBuildOfItself(t *testing.T) {
 			}
 			release := strings.SplitN(pathOf(first.env)[0], string(os.PathListSeparator), 2)[0]
 			t.Setenv("SPIN_MARK", "kept")
+			// Run by go tool task, this test's own environment already names a tasks.yml, which
+			// the forward keeps as the caller's: only what the forward adds is asked about.
+			t.Setenv(tasksEnv, "")
+			if err := os.Unsetenv(tasksEnv); err != nil {
+				t.Fatal(err)
+			}
 			var c call
 			if err := run(t.Context(), []string{"lint", "-v"}, base, "", tc.self(release), own, io.Discard, c.exec); err != nil {
 				t.Fatal(err)
