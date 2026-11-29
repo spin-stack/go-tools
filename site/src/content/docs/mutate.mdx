@@ -125,7 +125,9 @@ whole module once per edit. `mutate` avoids most of that:
    tried only against the tests that execute it, since a test that never runs it cannot notice.
    Go's coverage counts no `case` of a switch or a select, so an edit of what a case compares is
    tried against the tests that reach the switch: a test that evaluates the case has reached it,
-   and the edit can make a test choose a case it did not choose before.
+   and the edit can make a test choose a case it did not choose before. What a test runs in a
+   child process, by re-executing its own binary (`os.Args[0]`), is that test's coverage too: the
+   child writes what it ran to a `GOCOVERDIR` beside the test's profile.
 
 5. **Through the importers.** A package with no tests of its own is tried through the packages that
    import it. If those don't exist either, the run reports the package as untested rather than

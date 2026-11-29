@@ -130,9 +130,14 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 			defer wg.Done()
 			defer func() { slots <- tree }()
 			profile := filepath.Join(work, strconv.Itoa(i)+".cov")
+			// A test that runs the package in a child, re-executing its own binary, has the
+			// child write its counters here: the profile is the test process's alone.
+			children := filepath.Join(work, strconv.Itoa(i)+".children")
+			// One that failed is said by addChildren, which cannot read it then.
+			_ = os.Mkdir(children, 0o750)
 			run := exec.CommandContext(ctx, bin, "-test.run", "^"+test+"$", "-test.count=1", //nolint:gosec // the binary this built
 				"-test.timeout", timeout, "-test.coverprofile", profile)
-			run.Env = testEnv()
+			run.Env = testEnv("GOCOVERDIR=" + children)
 			// A failure here is the package's own tests' to report, not this gate's; what this
 			// gate does with it is ask the test about no edit, since it fails whatever the edit -
 			// and say so, since an edit only it reaches then reads as one nothing holds.
@@ -171,9 +176,13 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 			mu.Lock()
 			c.took[test] = took
 			mu.Unlock()
-			spans, blocks, err := readProfile(profile, strings.TrimSpace(string(importPath))+"/")
+			prefix := strings.TrimSpace(string(importPath)) + "/"
+			spans, blocks, err := readProfile(profile, prefix)
 			if err != nil {
 				return
+			}
+			if err := addChildren(ctx, spans, children, filepath.Join(work, strconv.Itoa(i)+".children.cov"), prefix); err != nil { // mutate-exempt: whether the note is said, on stderr; what is counted is the same
+				fmt.Fprintf(os.Stderr, "  (%s: what %s's children ran is not counted: %v)\n", dir, test, err)
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -211,6 +220,30 @@ func runByDefault(name string) bool {
 func tail(out []byte, n int) string {
 	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
 	return strings.Join(lines[max(len(lines)-n, 0):], "\n")
+}
+
+// addChildren adds to spans what the children a test started ran, as they wrote it to children
+// (GOCOVERDIR): nothing where none wrote any. A child of the test binary built with -cover writes
+// there on its exit, as the test process does not.
+func addChildren(ctx context.Context, spans map[string][]span, children, profile, prefix string) error {
+	wrote, err := os.ReadDir(children)
+	// A child writes a meta file and a counters file, and covdata reads a directory with fewer as
+	// nothing ran: asking it is a process a test, for nothing.
+	if err != nil || len(wrote) == 0 { // mutate-exempt: what covdata is asked of an empty directory is no span, as here
+		return err
+	}
+	text := exec.CommandContext(ctx, "go", "tool", "covdata", "textfmt", "-i", children, "-o", profile)
+	if out, err := combined("cover: read a child's counters", text); err != nil {
+		return fmt.Errorf("%w: %s", err, out)
+	}
+	executed, _, err := readProfile(profile, prefix)
+	if err != nil {
+		return err
+	}
+	for file, s := range executed {
+		spans[file] = append(spans[file], s...)
+	}
+	return nil
 }
 
 // readProfile is the spans of a coverage profile, by the base name of the file, for the files
