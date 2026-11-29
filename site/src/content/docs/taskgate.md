@@ -16,7 +16,7 @@ lines, and the scripts a task calls to being scripts - a program that *decides* 
 what it reads has an answer a test could hold, and belongs in Go.
 
 ```sh
-taskgate [-common] [-allow file] [-task path] [-command cmd]... [-max-lines n] [-max-script-lines n] [dir]
+taskgate [-common=false] [-allow file] [-task path] [-command cmd]... [-max-lines n] [-max-script-lines n] [dir]
 ```
 
 ## What a step looks like
@@ -125,8 +125,9 @@ about it.
 
 ## The common tasks (-common)
 
-`-common` also holds the repository to [the common tasks](../tasks/) as every repository has
-them. It is asked of a repository whose workflows use `spin-stack/go-tools` (or whose `go.mod`
+`taskgate` also holds the repository to [the common tasks](../tasks/) as every repository has
+them, unless it is given `-common=false`. `-common`, which every repository's Taskfile passes, is
+the default. It is asked of a repository whose workflows use `spin-stack/go-tools` (or whose `go.mod`
 still takes go-tools' task command), that has a `versions.yaml`, or whose Taskfile includes the
 tasks; of any other it asks nothing and says so.
 It reads the files and runs nothing, Task least of all: a repository with a second task of a
@@ -157,7 +158,7 @@ the finding with why.
 ```yaml title="Taskfile.yml"
 lint:
   cmds:
-    - taskgate -common -allow .github/taskgate-allow.txt -task {{.TASK_EXE}}
+    - taskgate -allow .github/taskgate-allow.txt -task {{.TASK_EXE}}
     - task: lint:workflows
 ```
 
