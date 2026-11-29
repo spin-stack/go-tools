@@ -1,12 +1,15 @@
 package proven_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -105,6 +108,35 @@ func TestTheClientReadsOneRepository(t *testing.T) {
 	require.ErrorContains(t, err, "/actions/jobs/9/logs")
 	_, err = gh.Runs(ctx, "x.yml", nil, 1)
 	require.ErrorContains(t, err, "x.yml")
+}
+
+// What the API did not answer - a 5xx, or no response - is ErrUnavailable, to be asked again; what
+// it refused is not, and neither is a cancelled ask.
+func TestAnAskTheAPIDidNotAnswerIsToBeAskedAgain(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		status, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/o/r/commits/"))
+		http.Error(w, "said", status)
+	}))
+	t.Cleanup(srv.Close)
+	gh := proven.GitHub{API: srv.URL, Repo: "o/r"}
+	for _, status := range []int{500, 502, 503, 504} {
+		_, err := gh.Tree(t.Context(), strconv.Itoa(status))
+		require.ErrorIs(t, err, proven.ErrUnavailable, "%d", status)
+	}
+	for _, status := range []int{401, 403, 404, 422} {
+		_, err := gh.Tree(t.Context(), strconv.Itoa(status))
+		require.Error(t, err)
+		require.NotErrorIs(t, err, proven.ErrUnavailable, "%d", status)
+	}
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := gh.Tree(cancelled, "500")
+	require.NotErrorIs(t, err, proven.ErrUnavailable, "a cancelled ask is not the API's moment")
+
+	srv.Close()
+	_, err = gh.Tree(t.Context(), "200")
+	require.ErrorIs(t, err, proven.ErrUnavailable, "no response at all")
 }
 
 // clone is a repository with a chain of commits, each a file more, and a commit on a branch with

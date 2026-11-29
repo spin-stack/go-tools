@@ -69,6 +69,8 @@ type fixture struct {
 	dispatchToken string
 	// ciSkips is a ci.yml dispatch the API takes, its run skipping every lane; without it, refused.
 	ciSkips bool
+	// before is the statuses a path answers, one an ask, before it answers as it does.
+	before  map[string][]int
 	asked   []string
 	api     string // the test server
 	archive []byte // run 6's artifact, a zip of a lane's logs
@@ -100,6 +102,11 @@ func setup(t *testing.T) *fixture {
 			token = f.dispatchToken
 		}
 		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
+		if statuses := f.before[r.URL.Path]; len(statuses) > 0 {
+			f.before[r.URL.Path] = statuses[1:]
+			http.Error(w, http.StatusText(statuses[0]), statuses[0])
+			return
+		}
 		switch r.URL.Path {
 		case "/repos/o/r/actions/workflows/ci.yml/runs":
 			// As the API filters: status=success is the passed runs, status=completed every finished one.
@@ -689,6 +696,38 @@ func TestReleaseWaitsForARunStillGoingUntilTheWaitIsUp(t *testing.T) {
 	require.ErrorIs(t, err, errRefused)
 	assert.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond, "it waited")
 	assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\n::error::kvm.yml is still running on "+f.main[1]+" (in_progress): release once it has passed: k9\n", out)
+}
+
+// The API's bad moment is not an answer: a 500, or no response, while the release waits is asked
+// again at the next poll, and a 4xx still stops it at once. One that lasts past the wait stops it
+// with what the API said.
+func TestReleaseAsksAgainWhenTheAPIDidNotAnswer(t *testing.T) {
+	const runs = "/repos/o/r/actions/workflows/ci.yml/runs"
+	for name, tc := range map[string]struct {
+		before []int
+		wait   string
+		want   string // the error; none is the release accepted
+	}{
+		"a 500 while it waits": {before: []int{500, 502}, wait: "1m"},
+		"a 403":                {before: []int{403}, wait: "1m", want: "403 Forbidden"},
+		"a 500 with no wait":   {before: []int{500}, wait: "0", want: "500 Internal Server Error"},
+		"a 500 past the wait":  {before: slices.Repeat([]int{500}, 1000), wait: "50ms", want: "500 Internal Server Error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			fastPoll(t)
+			f.dispatched, f.dispatchedOn = "success", f.main[1]
+			f.before = map[string][]int{runs: tc.before}
+			var err error
+			out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", tc.wait}) })
+			if tc.want != "" {
+				require.ErrorContains(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "kvm.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1m0s\nci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k99\n", out)
+		})
+	}
 }
 
 // fastPoll asks again at once while the test lasts.

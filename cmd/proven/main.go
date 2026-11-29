@@ -338,30 +338,45 @@ func release(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, wor
 	// What had failed at the first ask, which nothing waited on; and since when the verdict has
 	// refused for a run that failed later, zero while something is still coming.
 	var failedFirst []string
+	var asked bool
 	var refusedSince time.Time
-	for ask := 0; ; ask++ {
+	round := func() (proven.Verdict, bool, error) {
 		// Before the verdict: a run that finishes between the two is then in the verdict, rather
 		// than done and still missing from it.
 		done := map[string]bool{}
 		for w, seen := range before {
 			d, err := dispatchedDone(ctx, gh, w, sha, limit, seen)
 			if err != nil {
-				return err
+				return proven.Verdict{}, false, err
 			}
 			done[w] = d
 		}
 		v, err := verdict(ctx, gh, trees, sha, workflow, events, limit, also, ran)
 		if err != nil {
-			return err
+			return proven.Verdict{}, false, err
 		}
-		if ask == 0 {
-			failedFirst = v.Failed
+		if !asked {
+			failedFirst, asked = v.Failed, true
 		}
-		waiting := false
-		if wait > 0 && !v.OK { // mutate-exempt: a wait of a nanosecond is no wait anyone asks for
-			if waiting, err = dispatchMissing(ctx, gh, v, before, done, sha, mainBranch, limit, wait); err != nil {
+		if wait <= 0 || v.OK { // mutate-exempt: a wait of a nanosecond is no wait anyone asks for
+			return v, false, nil
+		}
+		waiting, err := dispatchMissing(ctx, gh, v, before, done, sha, mainBranch, limit, wait)
+		return v, waiting, err
+	}
+	for {
+		v, waiting, err := round()
+		if err != nil {
+			// A dispatch's error is never ErrUnavailable: a POST that got no answer may have
+			// started its run, and is not made again.
+			if !errors.Is(err, proven.ErrUnavailable) || !time.Now().Before(deadline) {
 				return err
 			}
+			fmt.Fprintf(os.Stderr, "%v: asked again in %s\n", err, poll)
+			if err := pause(ctx); err != nil {
+				return err
+			}
+			continue
 		}
 		// A re-run takes a minute to start: until it has, the run reads failed.
 		switch {
@@ -382,11 +397,19 @@ func release(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, wor
 			}
 			return nil
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(poll):
+		if err := pause(ctx); err != nil {
+			return err
 		}
+	}
+}
+
+// pause waits poll, or until ctx is done.
+func pause(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(poll):
+		return nil
 	}
 }
 
