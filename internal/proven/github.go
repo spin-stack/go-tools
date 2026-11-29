@@ -2,6 +2,7 @@ package proven
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,7 +23,11 @@ type GitHub struct {
 	API   string // https://api.github.com, or a test's server
 	Repo  string // owner/name
 	Token string
-	HTTP  *http.Client
+	// DispatchToken is what Dispatch starts a run with, Token when empty. GitHub sends no
+	// workflow_run for a run GITHUB_TOKEN started, so a workflow that re-runs what lost its
+	// machine never hears of it; an app's token is heard, and lives an hour.
+	DispatchToken string
+	HTTP          *http.Client
 }
 
 // Runs is the newest limit runs of workflow (its file name) matching query - branch, status,
@@ -54,8 +59,8 @@ func (g GitHub) Dispatch(ctx context.Context, workflow, ref string) error {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")
-	if g.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+g.Token)
+	if token := cmp.Or(g.DispatchToken, g.Token); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	client := g.HTTP
 	if client == nil {

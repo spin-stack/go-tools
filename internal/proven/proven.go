@@ -125,6 +125,9 @@ type Verdict struct {
 	Missing []string
 	// Running is the second workflow still running on the commit: its answer is coming.
 	Running bool
+	// Failed is each workflow whose answer is a run that finished and did not pass. One that was
+	// waited on may yet be run again: a spot re-run makes the failed jobs the run's next attempt.
+	Failed []string
 }
 
 // Judge is a release's verdict over the gate's answer for the commit's tree - the run, or none -
@@ -146,6 +149,7 @@ func Judge(sha, workflow string, answer Run, found bool, left, also string, also
 		v.Lines = append(v.Lines, "::error::"+workflow+" passed on "+sha+"'s tree without running "+left+" ("+answer.URL+"): not a release's proof")
 	case answer.Conclusion != success:
 		v.OK = false
+		v.Failed = append(v.Failed, workflow)
 		v.Lines = append(v.Lines, "::error::"+workflow+" did not pass on "+sha+"'s tree ("+answer.Conclusion+"): "+answer.URL)
 	default:
 		v.Lines = append(v.Lines, workflow+" passed on "+sha+"'s tree: "+answer.URL)
@@ -162,6 +166,7 @@ func Judge(sha, workflow string, answer Run, found bool, left, also string, also
 		v.Lines = append(v.Lines, also+" passed on "+sha+": "+alsoRuns[0].URL)
 	case alsoRuns[0].Status == "completed":
 		v.OK = false
+		v.Failed = append(v.Failed, also)
 		v.Lines = append(v.Lines, "::error::"+also+" did not pass on "+sha+" ("+alsoRuns[0].Conclusion+"): "+alsoRuns[0].URL)
 	default:
 		v.OK = false
