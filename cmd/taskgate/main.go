@@ -40,7 +40,9 @@ func main() {
 	task := flag.String("task", "task", "the Task binary that lists the Taskfile's tasks")
 	maxLines := flag.Int("max-lines", 12, "lines of shell a task's own cmd or sh may hold; 0 is any")
 	maxScript := flag.Int("max-script-lines", 40, "lines of shell a script a task runs may hold; 0 is any")
-	common := flag.Bool("common", false, "hold the repository to go-tools' common tasks too")
+	// On by default since every repository that has the common tasks passes it: one that does not
+	// is asked nothing and told so. Still accepted, as every Taskfile already says it.
+	common := flag.Bool("common", true, "hold the repository to go-tools' common tasks too; -common=false does not")
 	included := flag.String("common-include", taskgate.CommonInclude, "the `taskfile` an include names to have the common tasks (go-tools' own is its tree's)")
 	var commands []string
 	flag.Func("command", "a command of the repository's own a step may be instead of a task (repeatable)", func(c string) error {
