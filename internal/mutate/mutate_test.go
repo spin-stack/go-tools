@@ -877,6 +877,75 @@ func TestAnEditOfACaseIsAskedOfTheTestsThatReachItsSwitch(t *testing.T) {
 	assert.Equal(t, len(plan), tally.Killed, "%s", said.String())
 }
 
+// A test that runs the package in a child, re-executing its own binary as spin's do, is asked the
+// edits only that child runs: the child writes what it ran beside the test's profile, and it is the
+// test's. Before, those edits were asked of no test and read as survivors that test refuses.
+func TestWhatATestsChildRunsIsThatTestsCoverage(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod": "module example.com/child\n\ngo 1.24\n",
+		"code.go": `package child
+
+func Pick(n int) string {
+	switch {
+	case n > 2:
+		return "many"
+	case n == 1:
+		return "one"
+	}
+	return "none"
+}
+`,
+		"code_test.go": `package child
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("BE_CHILD") != "" {
+		if Pick(1) != "one" || Pick(3) != "many" || Pick(0) != "none" {
+			os.Exit(3)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestChild(t *testing.T) {
+	child := exec.Command(os.Args[0])
+	child.Env = append(os.Environ(), "BE_CHILD=1")
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestNothing(t *testing.T) {}
+`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+	}
+	plan, err := mutate.Plan(filepath.Join(dir, "code.go"), nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, plan)
+	for i := range plan {
+		plan[i].ID = i + 1
+	}
+
+	c, err := mutate.Cover(t.Context(), dir, "2m", mutate.Slots(t.TempDir(), 2))
+	require.NoError(t, err)
+	for _, m := range plan {
+		assert.Equal(t, []string{"TestChild"}, c.Reaching(m), "%s: the tests asked", m)
+	}
+
+	var said strings.Builder
+	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, &said)
+	require.NoError(t, err)
+	assert.Empty(t, tally.Survived, "an edit the child refuses survived:\n%s", said.String())
+}
+
 // Who imports a package is asked of the whole module, from wherever this runs: the tests here run
 // in internal/mutate/, where `./...` alone would be this directory's packages and nothing else.
 func TestImportersAreTheWholeModulesWhereverThisRuns(t *testing.T) {
