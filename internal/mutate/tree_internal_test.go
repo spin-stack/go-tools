@@ -185,8 +185,12 @@ func gitModule(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	for name, body := range map[string]string{
-		"go.mod":           "module example.com/tree\n\ngo 1.24\n",
-		".gitignore":       "out/\n*.log\n",
+		"go.mod":     "module example.com/tree\n\ngo 1.24\n",
+		".gitignore": "out/\n*.log\ngen/\np/table.json\n",
+		// Generated and not committed: a package of its own, and a file p embeds.
+		"gen/gen.go":       "package gen\n",
+		"p/embed.go":       "package p\n\nimport _ \"embed\"\n\n//go:embed table.json\nvar table string\n",
+		"p/table.json":     "{}\n",
 		"doc.txt":          "tracked, beside the package\n",
 		"p/tracked.go":     "package p\n",
 		"p/untracked.txt":  "not committed, and not ignored\n",
@@ -206,7 +210,7 @@ func gitModule(t *testing.T) string {
 	if err := os.Symlink("tracked.go", filepath.Join(root, "p/link")); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "go.mod", ".gitignore", "doc.txt", "p/tracked.go", "p/link", "p/testdata"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"add", "go.mod", ".gitignore", "doc.txt", "p/tracked.go", "p/embed.go", "p/link", "p/testdata"}} {
 		gittest.Run(t, root, args...)
 	}
 	return root
@@ -218,6 +222,13 @@ func copiedAsGitSeesIt(t *testing.T, dir string) {
 	for _, name := range []string{"tracked.go", "untracked.txt", "testdata/x.txt", "../doc.txt", "../go.mod"} {
 		if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || !info.Mode().IsRegular() {
 			t.Errorf("%s is not copied: %v", name, err)
+		}
+	}
+	// Ignored, and what Go compiles or embeds: a test that lists the module's packages, or opens
+	// the embedded file, reads them as in the checkout.
+	for _, name := range []string{"../gen/gen.go", "table.json"} {
+		if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("%s, which Go builds from and git ignores, is not copied: %v", name, err)
 		}
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "../out")); err == nil {

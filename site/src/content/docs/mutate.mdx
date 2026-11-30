@@ -225,7 +225,9 @@ the copy: a test with a long name that binds a unix socket in its `t.TempDir()` 
 The copy holds what git sees: tracked files and files git doesn't ignore. What git ignores, such
 as a build's `_output`, isn't in the copy, just as it isn't in a fresh CI checkout. A test that
 reads or writes there gets the same verdict on your machine as in CI, and two copies never share
-it. Repositories nested in the module are linked rather than copied. The copy is a git repository of its own with
+it. The exception is what Go compiles or embeds, as `go list` names it: a repository that does
+not commit its generated code makes it before a run, and the copy has it too, so a test that
+lists the module's packages or opens a generated file reads what it would in your checkout. Repositories nested in the module are linked rather than copied. The copy is a git repository of its own with
 every file it holds staged, never your checkout's `.git`: a test that asks git which files the
 module has gets the same answer as in your checkout. Outside a git work tree, the copy is every
 file under the module's root, and no repository. Packages are still built from your checkout, and only their tests run

@@ -26,7 +26,10 @@ import (
 // test reads testdata/ and ../../docs as it would in place. What git ignores is left out, as a
 // clean checkout - CI's - has none of it. Shared, a developer's _output was one directory for
 // tests run side by side in different copies, which collided there and refused edits CI let
-// through (spin-stack/machine#418). A repository nested in the module is linked, not
+// through (spin-stack/machine#418). The exception is what Go compiles or embeds: a repository
+// that does not commit its generated code (spin-stack/spin#1921) makes it before a run, and a
+// test that reads the module as it runs - go list over it, a file it opens - found none of it in
+// the copy and failed with nothing broken. A repository nested in the module is linked, not
 // copied. It is a git repository of its own, those files staged (copyModule says why).
 // Outside a git work tree it is every file under the module's root. The tests
 // are built where the sources are, and only run here.
@@ -205,12 +208,68 @@ func moduleFiles(ctx context.Context, root string) ([]string, bool, error) {
 		return nil, false, fmt.Errorf("git ls-files: %w", err)
 	}
 	var out []string
+	listed := map[string]bool{}
 	for path := range strings.SplitSeq(string(said), "\x00") {
 		if path != "" {
-			out = append(out, filepath.FromSlash(strings.TrimSuffix(path, "/")))
+			rel := filepath.FromSlash(strings.TrimSuffix(path, "/"))
+			out = append(out, rel)
+			listed[rel] = true
+		}
+	}
+	built, err := buildInputs(ctx, root)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, rel := range built {
+		if !listed[rel] && !inListedDir(rel, listed) {
+			out = append(out, rel)
 		}
 	}
 	return out, true, nil
+}
+
+// buildInputsTemplate prints every file of a package Go compiles or embeds, under any build tag,
+// one absolute path a line. A file only a tag excludes embeds nothing it is told about.
+const buildInputsTemplate = `{{$d := .Dir}}` +
+	`{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}` +
+	`{{range .IgnoredGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}` +
+	`{{range .TestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}` +
+	`{{range .EmbedFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .TestEmbedFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}` +
+	`{{range .XTestEmbedFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}`
+
+// buildInputs is what Go compiles or embeds of the module under root, by its path from root,
+// whether git ignores it or not. A package that does not load - generated code not made yet - is
+// listed with what it has (-e), so a checkout that never generated is copied as it is.
+func buildInputs(ctx context.Context, root string) ([]string, error) {
+	list := exec.CommandContext(ctx, "go", "list", "-e", "-f", buildInputsTemplate, "./...")
+	list.Dir = root
+	said, err := output("listing", list)
+	if err != nil {
+		return nil, fmt.Errorf("go list: %w", err)
+	}
+	var out []string
+	for path := range strings.SplitSeq(string(said), "\n") {
+		if path == "" {
+			continue
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		out = append(out, rel)
+	}
+	return out, nil
+}
+
+// inListedDir is whether rel is under a directory git listed - a nested repository, which put
+// links whole.
+func inListedDir(rel string, listed map[string]bool) bool {
+	for dir := filepath.Dir(rel); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+		if listed[dir] {
+			return true
+		}
+	}
+	return false
 }
 
 // walkFiles is every file under root but git's own.
