@@ -253,6 +253,7 @@ func buildInputs(ctx context.Context, root string) ([]string, error) {
 			continue
 		}
 		rel, err := filepath.Rel(root, path)
+		// mutate-exempt: go list ./..., run in root, names only files under root, in root's own spelling even through a link; this keeps a file named elsewhere from being written outside the copy
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
@@ -264,7 +265,7 @@ func buildInputs(ctx context.Context, root string) ([]string, error) {
 // inListedDir is whether rel is under a directory git listed - a nested repository, which put
 // links whole.
 func inListedDir(rel string, listed map[string]bool) bool {
-	for dir := filepath.Dir(rel); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+	for dir := filepath.Dir(rel); dir != "."; dir = filepath.Dir(dir) {
 		if listed[dir] {
 			return true
 		}
