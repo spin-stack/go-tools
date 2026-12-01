@@ -179,15 +179,97 @@ func readOnlyDir(t *testing.T, dir string) {
 	}
 }
 
+// Of what git ignores, the copy holds what Go compiles or embeds, under any build tag - the code
+// a repository generates before a run instead of committing it - and nothing else. A repository
+// nested in the module is linked whole: a file Go compiles in it is the checkout's own, seen
+// through the link, and is never copied over it.
+func TestTheCopyHoldsWhatGoBuildsFromThoughGitIgnoresIt(t *testing.T) {
+	files := map[string]string{
+		"go.mod":             "module example.com/built\n\ngo 1.24\n",
+		".gitignore":         "zz_*\ntable.json\nnotes.txt\n_output/\n",
+		"p/p.go":             "package p\n\nimport _ \"embed\"\n\n//go:embed table.json\nvar table string\n",
+		"p/zz_types.go":      "package p\n",
+		"p/zz_types_test.go": "package p\n",
+		"p/zz_never.go":      "//go:build never\n\npackage p\n",
+		"p/table.json":       "{}\n",
+		"p/notes.txt":        "ignored, and nothing Go reads\n",
+		"_output/out.go":     "package out\n",
+		"tool/tool.go":       "package tool\n",
+		"tools/zz_tools.go":  "package tools\n",
+	}
+	root := t.TempDir()
+	writeFiles(t, root, files)
+	gittest.Run(t, filepath.Join(root, "tool"), "init", "-q")
+	for _, args := range [][]string{{"init", "-q"}, {"add", "go.mod", ".gitignore", "p/p.go"}} {
+		gittest.Run(t, root, args...)
+	}
+	const copied, linked, absent = "copied", "linked", "absent"
+	cases := []struct {
+		name, path, want string
+	}{
+		{"tracked", "p/p.go", copied},
+		{"ignored, and compiled", "p/zz_types.go", copied},
+		{"ignored, and compiled into the package's tests", "p/zz_types_test.go", copied},
+		{"ignored, and compiled under a tag no build sets", "p/zz_never.go", copied},
+		{"ignored, and embedded", "p/table.json", copied},
+		{"ignored, and nothing Go reads", "p/notes.txt", absent},
+		{"ignored, in a directory Go never builds", "_output/out.go", absent},
+		{"a nested repository", "tool", linked},
+		{"compiled, in a nested repository", "tool/tool.go", copied},
+		{"ignored, a package whose directory's name begins with a nested repository's", "tools/zz_tools.go", copied},
+	}
+	err := NewTree(t.TempDir()).in(t.Context(), root, func(at, _ string) {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				info, err := os.Lstat(filepath.Join(at, tc.path))
+				switch {
+				case tc.want == absent:
+					if err == nil {
+						t.Errorf("%s, which git ignores and Go does not build from, is in the copy", tc.path)
+					}
+				case err != nil:
+					t.Errorf("%s is not in the copy: %v", tc.path, err)
+				case tc.want == linked:
+					if target, err := os.Readlink(filepath.Join(at, tc.path)); err != nil || target != filepath.Join(root, tc.path) {
+						t.Errorf("%s is %v, linked to %q (%v), want a link to the checkout's", tc.path, info.Mode(), target, err)
+					}
+				default:
+					if got, err := os.ReadFile(filepath.Join(at, tc.path)); !info.Mode().IsRegular() || err != nil || string(got) != files[tc.path] {
+						t.Errorf("%s is a %v holding %q (%v), want the checkout's %q", tc.path, info.Mode(), got, err, files[tc.path])
+					}
+				}
+			})
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeFiles writes each file, by its slash path from root, with its body.
+func writeFiles(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // gitModule is a module in a git work tree: files tracked, one neither tracked nor ignored, an
 // ignored file in its package p, and a directory it ignores.
 func gitModule(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	for name, body := range map[string]string{
+	writeFiles(t, root, map[string]string{
 		"go.mod":     "module example.com/tree\n\ngo 1.24\n",
 		".gitignore": "out/\n*.log\ngen/\np/table.json\n",
-		// Generated and not committed: a package of its own, and a file p embeds.
+		// Generated and not committed: a package of its own, and a file p embeds. Copied, and still
+		// ignored by the copy's git, as by the checkout's.
 		"gen/gen.go":       "package gen\n",
 		"p/embed.go":       "package p\n\nimport _ \"embed\"\n\n//go:embed table.json\nvar table string\n",
 		"p/table.json":     "{}\n",
@@ -198,15 +280,7 @@ func gitModule(t *testing.T) string {
 		"out/built.txt":    "in an ignored directory\n",
 		"p/testdata/x.txt": "a fixture\n",
 		"p/mode.txt":       "its mode is changed\n",
-	} {
-		path := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	})
 	if err := os.Symlink("tracked.go", filepath.Join(root, "p/link")); err != nil {
 		t.Fatal(err)
 	}
@@ -222,13 +296,6 @@ func copiedAsGitSeesIt(t *testing.T, dir string) {
 	for _, name := range []string{"tracked.go", "untracked.txt", "testdata/x.txt", "../doc.txt", "../go.mod"} {
 		if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || !info.Mode().IsRegular() {
 			t.Errorf("%s is not copied: %v", name, err)
-		}
-	}
-	// Ignored, and what Go compiles or embeds: a test that lists the module's packages, or opens
-	// the embedded file, reads them as in the checkout.
-	for _, name := range []string{"../gen/gen.go", "table.json"} {
-		if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || !info.Mode().IsRegular() {
-			t.Errorf("%s, which Go builds from and git ignores, is not copied: %v", name, err)
 		}
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "../out")); err == nil {
