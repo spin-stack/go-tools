@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -8,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/spin-stack/go-tools/consumers"
+	"github.com/spin-stack/go-tools/internal/fetch"
 	"github.com/spin-stack/go-tools/internal/gittest"
 )
 
@@ -260,30 +263,38 @@ func TestWhatCannotBeReadIsSaidAndTheRestKept(t *testing.T) {
 	}
 }
 
-// gh is a `gh` on PATH that answers `gh api` as GitHub does for one repository, o/site, whose
-// name GitHub now spells o/Site and whose only file is versions.yaml; any other repository is a
-// 404, and o/down a failure that is not one.
-func gh(t *testing.T) {
+// api is GitHub's API for one repository, o/site, whose name GitHub now spells o/Site and whose
+// only file is versions.yaml; any other repository is a 404, and o/down a 502 that lasts. It is
+// asked with the token the environment holds.
+func api(t *testing.T) *httptest.Server {
 	t.Helper()
-	bin := t.TempDir()
-	script := `#!/bin/sh
-case "$*" in
-"api repos/o/site --jq .full_name") echo o/Site ;;
-"api -H Accept: application/vnd.github.raw repos/o/site/contents/versions.yaml") printf -- '- name: task\n' ;;
-*repos/o/down*) echo "gh: HTTP 502" >&2; exit 1 ;;
-*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o700); err != nil { //nolint:gosec // a program the test runs
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fetch.Hurried(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer tok" {
+			t.Errorf("asked with %q", got)
+		}
+		switch r.Header.Get("Accept") + " " + r.URL.Path {
+		case "application/vnd.github+json /repos/o/site":
+			_, _ = w.Write([]byte(`{"full_name": "o/Site"}`))
+		case "application/vnd.github.raw /repos/o/site/contents/versions.yaml":
+			_, _ = w.Write([]byte("- name: task\n"))
+		case "application/vnd.github+json /repos/o/down", "application/vnd.github.raw /repos/o/down/contents/versions.yaml":
+			http.Error(w, "Server Error", http.StatusBadGateway)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	t.Setenv("GITHUB_TOKEN", "tok")
+	return srv
 }
 
-// With no checkout given, a consumer is read through gh: by the name GitHub has for it, its
-// files as they are, a file it has not as absent, and a repository this login cannot see as that.
-func TestAConsumerIsReadThroughGH(t *testing.T) {
-	gh(t)
+// With no checkout given, a consumer is read through GitHub's API: by the name GitHub has for it,
+// its files as they are, a file it has not as absent, and a repository this login cannot see as
+// that.
+func TestAConsumerIsReadThroughGitHubsAPI(t *testing.T) {
+	srv := api(t)
 	b := newRepo(t)
 	b.commit(map[string]string{"dist/tokens.css": "new\n"})
 	content := "name = \"brand\"\n" +
@@ -295,7 +306,7 @@ func TestAConsumerIsReadThroughGH(t *testing.T) {
 		"site": "site  o/site\n  read as  o/Site\n  pin      none: its versions.yaml has no brand entry. Held to nothing, and compared with main\n" +
 			"  copies   1 of 1 are not brand's at main:\n    brand.css is not there (dist/tokens.css)\n  packages it has no package.json",
 		"private": "private  o/private\n  unread   private or missing: GitHub answers 404 to this login",
-		"down":    "down  o/down\n  unread   gh api: exit status 1: gh: HTTP 502",
+		"down":    "down  o/down\n  unread   GET " + srv.URL + "/repos/o/down: 502 Bad Gateway: Server Error",
 	} {
 		if said[consumer] != want {
 			t.Errorf("%s is reported as:\n%s\nwant:\n%s", consumer, said[consumer], want)
@@ -303,7 +314,7 @@ func TestAConsumerIsReadThroughGH(t *testing.T) {
 	}
 
 	// A file GitHub fails to answer for is the consumer unread, not a file it lacks.
-	if _, found, err := (github{"o/down"}).read(t.Context(), "versions.yaml"); err == nil || found {
+	if _, found, err := (github{srv.URL, "o/down", "tok"}).read(t.Context(), "versions.yaml"); err == nil || found {
 		t.Errorf("a failure that is no 404 read as found=%t, %v", found, err)
 	}
 }

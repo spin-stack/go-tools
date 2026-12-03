@@ -5,6 +5,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -144,4 +146,23 @@ func TestHurriedIsOnlyForTheTestThatAsks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
 	assert.ErrorIs(t, standard.sleep(ctx, time.Hour), context.DeadlineExceeded, "the wait is back")
+}
+
+// The token is the environment's, GITHUB_TOKEN first, and gh's login when it holds none; with
+// neither there is none, and the API is asked anonymously.
+func TestTheTokenIsTheEnvironmentsThenGHs(t *testing.T) {
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n[ \"$*\" = \"auth token\" ] && echo ' from-gh '\n"), 0o700)) //nolint:gosec // a program the test runs
+	t.Setenv("PATH", bin)
+	for _, tc := range []struct{ github, gh, want string }{
+		{github: "a", gh: "b", want: "a"},
+		{gh: "b", want: "b"},
+		{want: "from-gh"},
+	} {
+		t.Setenv("GITHUB_TOKEN", tc.github)
+		t.Setenv("GH_TOKEN", tc.gh)
+		assert.Equal(t, tc.want, Token(t.Context()))
+	}
+	t.Setenv("PATH", t.TempDir())
+	assert.Empty(t, Token(t.Context()), "no gh")
 }
