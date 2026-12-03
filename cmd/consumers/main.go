@@ -7,8 +7,8 @@
 //	task consumers
 //	task consumers -- -checkout spin-stack/spin=../spin -checkout spin-stack/t3code=../t3code@fork/spin
 //
-// A consumer is read through `gh api`, or from a checkout given by -checkout (at origin/HEAD, or
-// the ref after the @). This repository is read from the clone it runs in, which has to hold the
+// A consumer is read through GitHub's API, with GITHUB_TOKEN, GH_TOKEN or gh's login, or from a
+// checkout given by -checkout (at origin/HEAD, or the ref after the @). This repository is read from the clone it runs in, which has to hold the
 // commits the consumers pin: a shallow clone does not.
 //
 // It is a report and exits 0 whatever it finds: a consumer that is behind is that repository's to
@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"slices"
@@ -33,6 +35,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/spin-stack/go-tools/consumers"
+	"github.com/spin-stack/go-tools/internal/fetch"
 	"github.com/spin-stack/go-tools/internal/interrupt"
 	"github.com/spin-stack/go-tools/internal/release"
 )
@@ -46,28 +49,54 @@ type source interface {
 	read(ctx context.Context, path string) ([]byte, bool, error)
 }
 
-type github struct{ repo string }
+// github is a consumer's repository read through GitHub's API.
+type github struct{ api, repo, token string }
 
 func (g github) name(ctx context.Context) (string, error) {
-	out, err := output(ctx, "gh", "api", "repos/"+g.repo, "--jq", ".full_name")
+	raw, found, err := g.get(ctx, "", "application/vnd.github+json")
 	if err != nil {
-		if strings.Contains(err.Error(), "HTTP 404") {
-			return "", errors.New("private or missing: GitHub answers 404 to this login")
-		}
 		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	if !found {
+		return "", errors.New("private or missing: GitHub answers 404 to this login")
+	}
+	var repo struct {
+		FullName string `json:"full_name"`
+	}
+	if err := json.Unmarshal(raw, &repo); err != nil {
+		return "", fmt.Errorf("%s: %w", g.repo, err)
+	}
+	return repo.FullName, nil
 }
 
 func (g github) read(ctx context.Context, path string) ([]byte, bool, error) {
-	out, err := output(ctx, "gh", "api", "-H", "Accept: application/vnd.github.raw", "repos/"+g.repo+"/contents/"+path)
+	return g.get(ctx, "/contents/"+path, "application/vnd.github.raw")
+}
+
+// get is the body of the repository's path, and false when GitHub answers 404.
+func (g github) get(ctx context.Context, path, accept string) ([]byte, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.api+"/repos/"+g.repo+path, nil)
 	if err != nil {
-		if strings.Contains(err.Error(), "HTTP 404") {
-			return nil, false, nil
-		}
 		return nil, false, err
 	}
-	return out, true, nil
+	req.Header.Set("Accept", accept)
+	if g.token != "" {
+		req.Header.Set("Authorization", "Bearer "+g.token)
+	}
+	resp, err := fetch.Client.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = resp.Body.Close() }() // read-only
+	switch resp.StatusCode {
+	case http.StatusOK:
+		raw, err := io.ReadAll(resp.Body)
+		return raw, err == nil, err
+	case http.StatusNotFound:
+		return nil, false, nil
+	}
+	said, _ := io.ReadAll(io.LimitReader(resp.Body, 512)) // mutate-exempt: how much of a refusal is quoted
+	return nil, false, fmt.Errorf("GET %s: %s: %s", req.URL, resp.Status, strings.TrimSpace(string(said)))
 }
 
 type checkout struct{ dir, ref string }
@@ -313,7 +342,7 @@ func short(commit string) string {
 
 func output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // git and gh, with the table's paths and the pins read: arguments, not a command line
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // git, with the table's paths and the pins read: arguments, not a command line
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -328,7 +357,7 @@ func run(ctx context.Context, args []string, w io.Writer) error {
 	dir := fs.String("dir", ".", "a clone of this repository that holds the commits the consumers pin")
 	ref := fs.String("main", "origin/main", "the ref a consumer is behind")
 	local := map[string]checkout{}
-	fs.Func("checkout", "owner/name=dir[@ref]: read that consumer from a checkout, at origin/HEAD or ref, and not through gh", func(v string) error {
+	fs.Func("checkout", "owner/name=dir[@ref]: read that consumer from a checkout, at origin/HEAD or ref, and not through GitHub's API", func(v string) error {
 		repo, at, ok := strings.Cut(v, "=")
 		if !ok {
 			return errors.New("want owner/name=dir[@ref]")
@@ -354,8 +383,9 @@ func run(ctx context.Context, args []string, w io.Writer) error {
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s %s is %s\n", p.name, p.main, short(strings.TrimSpace(string(head))))
+	api, tok := cmp.Or(os.Getenv("GITHUB_API_URL"), "https://api.github.com"), fetch.Token(ctx)
 	for _, c := range t.Consumers {
-		var s source = github{c.Repo}
+		var s source = github{api, c.Repo, tok}
 		if co, ok := local[c.Repo]; ok {
 			s = co
 		}

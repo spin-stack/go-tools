@@ -26,7 +26,9 @@ task consumers
 task consumers -- -checkout spin-stack/spin=../spin -checkout spin-stack/t3code=../t3code@fork/spin
 ```
 
-For each consumer, read at its default branch through `gh api`, or from a checkout given with
+For each consumer, read at its default branch through GitHub's API (with `GITHUB_TOKEN`,
+`GH_TOKEN` or gh's login, and asked again when the API has
+[a bad moment](../versions/#a-server-having-a-bad-moment)), or from a checkout given with
 `-checkout owner/name=dir[@ref]`:
 
 - **pin** - the commit its `versions.yaml` pins, the release that names it, the newest release,

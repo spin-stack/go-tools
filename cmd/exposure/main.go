@@ -26,6 +26,7 @@ import (
 
 	"github.com/spin-stack/go-tools/internal/allow"
 	"github.com/spin-stack/go-tools/internal/exposure"
+	"github.com/spin-stack/go-tools/internal/fetch"
 	"github.com/spin-stack/go-tools/internal/interrupt"
 	"github.com/spin-stack/go-tools/versions"
 )
@@ -68,7 +69,7 @@ func run(ctx context.Context, w io.Writer, o options) (int, error) {
 		return 0, err
 	}
 	owner, name, _ := strings.Cut(o.repo, "/")
-	gh := exposure.GitHub{API: "https://api.github.com", Token: token(ctx)}
+	gh := exposure.GitHub{API: "https://api.github.com", Token: fetch.Token(ctx)}
 	patterns, err := kinds(ctx, o, gh, owner, name)
 	if err != nil {
 		return 0, err
@@ -232,19 +233,4 @@ func secrets(ctx context.Context, dir, config string) ([]exposure.Finding, strin
 	}
 	found, err := exposure.Secrets(report, func(c string) bool { return onDefault[c] })
 	return found, e.Version, err
-}
-
-// token is the GitHub token to read with: GITHUB_TOKEN, else gh's. A private repository's issues
-// cannot be read without one.
-func token(ctx context.Context) string {
-	if t := os.Getenv("GITHUB_TOKEN"); t != "" {
-		return t
-	}
-	// No gh, or not logged in: anonymous, which reads a public repository and fails, saying so,
-	// on a private one.
-	out, err := exec.CommandContext(ctx, "gh", "auth", "token").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }

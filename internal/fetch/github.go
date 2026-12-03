@@ -9,6 +9,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -26,6 +27,19 @@ func token() string {
 		return t
 	}
 	return os.Getenv("GH_TOKEN")
+}
+
+// Token is the token a tool asks GitHub's API with: the environment's, else the one gh is logged in
+// with. None reads a public repository, and is refused a private one, which says so.
+func Token(ctx context.Context) string {
+	if t := token(); t != "" {
+		return t
+	}
+	out, err := exec.CommandContext(ctx, "gh", "auth", "token").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // asset is the URL to fetch for url: with a token, a GitHub release download's asset through the
