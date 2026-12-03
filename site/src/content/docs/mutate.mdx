@@ -250,3 +250,7 @@ With that, each test process gets a child cgroup the kernel holds to its memory,
 at most 1024 tasks, and anything a test leaves running is killed. Without it, `mutate` measures
 each process tree from `/proc`, which a test that keeps starting new processes can escape. The
 run's first lines say which of the two it is doing.
+
+On Linux, a test process also ends with the run that started it. When `mutate` itself is killed,
+even with SIGKILL as systemd-oomd kills it, the kernel kills each test process it was running, so
+an edit whose loop never ends does not run on after the run.

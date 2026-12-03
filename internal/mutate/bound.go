@@ -80,6 +80,7 @@ func bounded(what string, cmd *exec.Cmd, tap io.Writer) (out []byte, exceeded bo
 		said = io.MultiWriter(&buf, tap)
 	}
 	cmd.Stdout, cmd.Stderr = said, said
+	defer endsWithRun(cmd)()
 	if testCgroup != "" {
 		exceeded, err := confined(what, cmd)
 		return buf.Bytes(), exceeded, err
