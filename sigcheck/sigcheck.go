@@ -88,6 +88,9 @@ func (p Policy) check(e verify.SignedEntity, sum []byte) error {
 	if !p.noSCT {
 		opt = append(opt, verify.WithSignedCertificateTimestamps(1))
 	}
+	if p.Trust == nil {
+		return errors.New("no trust root to check its signature under")
+	}
 	verifier, err := verify.NewVerifier(p.Trust, opt...)
 	if err != nil {
 		return err
