@@ -78,7 +78,7 @@ func (p Policy) check(e verify.SignedEntity, sum []byte) error {
 	if len(p.Identities) == 0 {
 		return fmt.Errorf("no identity to check its signature against")
 	}
-	if err := p256(e); err != nil {
+	if err := P256(e); err != nil {
 		return err
 	}
 	opt := []verify.VerifierOption{
@@ -102,11 +102,12 @@ func (p Policy) check(e verify.SignedEntity, sum []byte) error {
 	return nil
 }
 
-// p256 refuses a signature whose certificate's key is not ECDSA P-256, before Sigstore's library
+// P256 refuses a signature whose certificate's key is not ECDSA P-256, before Sigstore's library
 // verifies it. Keyless signing in a workflow, cosign's and GitHub's attest action's, certifies no
 // other key, so no signature a policy names is refused; and a key the library verifies wrongly, as
-// it did Ed25519's small-order points (GHSA-2j42-fv92-333f), is never verified at all.
-func p256(e verify.SignedEntity) error {
+// it did Ed25519's small-order points (GHSA-2j42-fv92-333f), is never verified at all. Policy calls
+// it; a caller that verifies with Sigstore's library itself calls it first.
+func P256(e verify.SignedEntity) error {
 	content, err := e.VerificationContent()
 	if err != nil {
 		return fmt.Errorf("its signature has no certificate: %w", err)
