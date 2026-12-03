@@ -1,14 +1,23 @@
 package sigcheck
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/secure-systems-lab/go-securesystemslib/dsse"
+	v1 "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
+	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/testing/ca"
+	"github.com/sigstore/sigstore-go/pkg/tlog"
 	"github.com/sigstore/sigstore-go/pkg/verify"
 )
 
@@ -77,6 +86,129 @@ func TestAPolicyTakesOnlyItsIdentitiesOverTheseBytes(t *testing.T) {
 				t.Fatal("taken")
 			}
 		})
+	}
+}
+
+// Keyless signing in a workflow, cosign's and GitHub's attest action's, certifies an ECDSA P-256
+// key, and a policy takes no other. Each key signs an attestation: Sigstore's library refuses an
+// Ed25519 signature over a digest by itself, but takes an attestation by any of these keys, which
+// is the shape GHSA-2j42-fv92-333f forged.
+func TestOnlyAnECDSAP256CertificatesSignatureIsTaken(t *testing.T) {
+	sum := sha256.Sum256([]byte("artifact"))
+	statement := []byte(`{"_type":"https://in-toto.io/Statement/v1","subject":[{"name":"artifact","digest":{"sha256":"` +
+		hex.EncodeToString(sum[:]) + `"}}],"predicateType":"https://spin-stack.github.io/test","predicate":{}}`)
+	for _, tc := range []struct {
+		name  string
+		key   v1.PublicKeyDetails
+		takes bool
+	}{
+		{name: "ECDSA P-256", key: v1.PublicKeyDetails_PKIX_ECDSA_P256_SHA_256, takes: true},
+		{name: "ECDSA P-384", key: v1.PublicKeyDetails_PKIX_ECDSA_P384_SHA_384},
+		{name: "Ed25519", key: v1.PublicKeyDetails_PKIX_ED25519},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sigstore, err := ca.NewVirtualSigstoreWithSigningAlg(tc.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := WorkflowsUnder(sigstore, "refs/heads/main", strings.TrimSuffix(ciAtMain, "@refs/heads/main"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.noSCT = true
+			err = p.check(attest(t, sigstore, tc.key, statement), sum[:])
+			if tc.takes && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.takes && err == nil {
+				t.Fatal("taken")
+			}
+		})
+	}
+}
+
+// attest is sigstore's attestation of statement by ciAtMain. ca's own takes an ECDSA key alone, so
+// an Ed25519 key's is made here as ca makes it.
+func attest(t *testing.T, sigstore *ca.VirtualSigstore, key v1.PublicKeyDetails, statement []byte) verify.SignedEntity {
+	t.Helper()
+	if key != v1.PublicKeyDetails_PKIX_ED25519 {
+		e, err := sigstore.AttestHashedRekordV2(ciAtMain, Issuer, statement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	leaf, private, err := sigstore.GenerateLeafCert(ciAtMain, Issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, ok := private.(ed25519.PrivateKey)
+	if !ok {
+		t.Fatalf("key = %T", private)
+	}
+	const inToto = "application/vnd.in-toto+json"
+	sig := ed25519.Sign(k, dsse.PAE(inToto, statement))
+	envelope := &dsse.Envelope{
+		PayloadType: inToto,
+		Payload:     base64.StdEncoding.EncodeToString(statement),
+		Signatures:  []dsse.Signature{{Sig: base64.StdEncoding.EncodeToString(sig)}},
+	}
+	timestamp, err := sigstore.TimestampResponse(sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Five minutes on, inside the leaf's validity, as ca's Attest logs it.
+	entry, err := sigstore.GenerateTlogEntry(leaf, envelope, sig, time.Now().Add(5*time.Minute).Unix(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return attestation{leaf: leaf, envelope: envelope, timestamp: timestamp, entry: entry}
+}
+
+type attestation struct {
+	leaf      *x509.Certificate
+	envelope  *dsse.Envelope
+	timestamp []byte
+	entry     *tlog.Entry
+}
+
+func (a attestation) VerificationContent() (verify.VerificationContent, error) {
+	return bundle.NewCertificate(a.leaf), nil
+}
+
+func (a attestation) SignatureContent() (verify.SignatureContent, error) {
+	return &bundle.Envelope{Envelope: a.envelope}, nil
+}
+
+func (a attestation) Timestamps() ([][]byte, error)       { return [][]byte{a.timestamp}, nil }
+func (a attestation) TlogEntries() ([]*tlog.Entry, error) { return []*tlog.Entry{a.entry}, nil }
+func (a attestation) HasInclusionPromise() bool           { return true }
+func (a attestation) HasInclusionProof() bool             { return false }
+func (a attestation) Version() (string, error)            { return "v0.3", nil }
+
+// A bundle signed with a key has no certificate to read a key from: it is refused, not a panic.
+func TestABundleSignedWithAKeyIsRefused(t *testing.T) {
+	signed, err := os.ReadFile("testdata/spin-boot-v20260928.07.sigstore.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b map[string]any
+	if err := json.Unmarshal(signed, &b); err != nil {
+		t.Fatal(err)
+	}
+	material, ok := b["verificationMaterial"].(map[string]any)
+	if !ok {
+		t.Fatalf("bundle = %v", b)
+	}
+	delete(material, "certificate")
+	material["publicKey"] = map[string]string{"hint": "a key"}
+	keyed, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Policy{Identities: []verify.CertificateIdentity{identity(t, ciAtMain)}}.Check(keyed, make([]byte, 32))
+	if err == nil || !strings.Contains(err.Error(), "no certificate") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
