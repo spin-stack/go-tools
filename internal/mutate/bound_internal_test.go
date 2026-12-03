@@ -117,8 +117,8 @@ func TestABoundIsNamedAsItIsHeld(t *testing.T) {
 	}
 }
 
-// A cancelled run stops a test process with everything it started: a test's own go build, left
-// running when only the binary is killed, writes into the directory the run is removing.
+// A cancelled run stops a test process with everything under it, one started with an environment
+// of its own too, which no mark finds once the test process ends.
 func TestACancelledTestStopsWhatItStarted(t *testing.T) {
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
 		t.Skip("no /proc: a process's children cannot be read")
@@ -127,7 +127,7 @@ func TestACancelledTestStopsWhatItStarted(t *testing.T) {
 	testCgroup = ""
 	pidFile := filepath.Join(t.TempDir(), "child")
 	ctx, cancel := context.WithCancel(t.Context())
-	cmd := exec.CommandContext(ctx, "sh", "-c", `sleep 300 & echo $! > "$0"; wait`, pidFile)
+	cmd := exec.CommandContext(ctx, "sh", "-c", `env -i sleep 300 & echo $! > "$0"; wait`, pidFile)
 	// A child left running holds the output open; without this Wait waits for it, and the child is
 	// gone by its own end before it is looked for.
 	cmd.WaitDelay = time.Second
@@ -144,6 +144,12 @@ func TestACancelledTestStopsWhatItStarted(t *testing.T) {
 		raw, _ := os.ReadFile(pidFile)
 		child, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
 	}
+	// No mark finds this child once it is out of the tree, so this test ends it, however it ends.
+	t.Cleanup(func() {
+		if p, err := os.FindProcess(child); err == nil {
+			_ = p.Kill()
+		}
+	})
 	cancel()
 	if err := <-done; err == nil {
 		t.Fatal("a cancelled test process ended as if it had run")
@@ -153,9 +159,6 @@ func TestACancelledTestStopsWhatItStarted(t *testing.T) {
 			return
 		}
 		if time.Now().After(deadline) {
-			if p, err := os.FindProcess(child); err == nil {
-				_ = p.Kill()
-			}
 			t.Fatal("the test process's child outlived it")
 		}
 	}

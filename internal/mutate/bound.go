@@ -3,6 +3,7 @@ package mutate
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -85,9 +86,8 @@ func bounded(what string, cmd *exec.Cmd, tap io.Writer) (out []byte, exceeded bo
 		exceeded, err := confined(what, cmd)
 		return buf.Bytes(), exceeded, err
 	}
-	// Cancelled, cmd is stopped with every process under it, as one that holds too much is: a test
-	// binary's own go build, left running when only the binary is killed, writes into the
-	// temporary directory the run is removing, and outlives the run.
+	// Cancelled, cmd is stopped with every process under it, as one that holds too much is: one a
+	// test started with an environment of its own has no mark, and would outlive the run.
 	cmd.Cancel = func() error {
 		stopOver(cmd.Process, -1) // mutate-exempt: any limit below zero is under what every tree holds
 		return nil
@@ -95,6 +95,7 @@ func bounded(what string, cmd *exec.Cmd, tap io.Writer) (out []byte, exceeded bo
 	// A process that left its parent's tree before the scan still holds the output open, and Wait
 	// would wait for it for ever.
 	cmd.WaitDelay = time.Second
+	mark := marked(cmd)
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		account(what, cmd, time.Since(started))
@@ -110,12 +111,50 @@ func bounded(what string, cmd *exec.Cmd, tap io.Writer) (out []byte, exceeded bo
 	}
 	err = cmd.Wait()
 	close(done)
+	endMarked(mark)
 	exceeded = <-stopped
 	account(what, cmd, time.Since(started))
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // cmd itself succeeded; what it left holding the output is not its answer
 	}
 	return buf.Bytes(), exceeded, err
+}
+
+// marked puts in cmd's environment a mark of its own, which every process it starts inherits
+// unless it clears its environment, and answers it. A process orphaned out of cmd's tree, or in a
+// process group of its own, is found by it once cmd ends, when neither its tree nor its group
+// names it. The name is the mark's own, not a value of one name: a test process runs its own
+// commands through bounded, and their marks add to its run's rather than replace it.
+func marked(cmd *exec.Cmd) []byte {
+	mark := "SPIN_MUTATE_PROCESS_" + rand.Text() + "=1"
+	cmd.Env = append(cmd.Environ(), mark)
+	return []byte(mark)
+}
+
+// endMarked kills every process that holds mark in its environment; none where there is no /proc.
+// Nothing but holds decides what is killed: this runs under mutate's own edits as well, and an
+// edit of a condition beside it would kill every process the user has.
+func endMarked(mark []byte) {
+	entries, _ := os.ReadDir("/proc")
+	for _, e := range entries {
+		if !holds(e.Name(), mark) {
+			continue
+		}
+		pid, _ := strconv.Atoi(e.Name())
+		p, _ := os.FindProcess(pid)
+		_ = p.Kill()
+	}
+}
+
+// holds is whether the process /proc names pid has mark among its environment's entries.
+func holds(pid string, mark []byte) bool {
+	environ, _ := os.ReadFile("/proc/" + pid + "/environ")
+	for entry := range bytes.SplitSeq(environ, []byte{0}) {
+		if bytes.Equal(entry, mark) {
+			return true
+		}
+	}
+	return false
 }
 
 // watch measures proc's tree every memPoll until done, and stops it once it holds more than

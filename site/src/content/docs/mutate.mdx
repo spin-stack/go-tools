@@ -251,6 +251,13 @@ at most 1024 tasks, and anything a test leaves running is killed. Without it, `m
 each process tree from `/proc`, which a test that keeps starting new processes can escape. The
 run's first lines say which of the two it is doing.
 
+Either way, when a test process ends, on its own or stopped by `mutate`, everything it started
+ends with it. Without a cgroup, `mutate` finds those processes by a mark it puts in the test
+process's environment, so it finds one that left the process tree or made a process group of
+its own. A process the test started with an environment of its own has no mark: `mutate` stops
+it only when it stops the test process, and only while it is still in the tree.
+
 On Linux, a test process also ends with the run that started it. When `mutate` itself is killed,
 even with SIGKILL as systemd-oomd kills it, the kernel kills each test process it was running, so
-an edit whose loop never ends does not run on after the run.
+an edit whose loop never ends does not run on after the run. What those test processes started is
+not stopped then, because nothing of the run is left to stop it.
