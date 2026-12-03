@@ -4,6 +4,7 @@ package mutate
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -85,6 +86,56 @@ func TestATestProcessEndsWithItsRun(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Nothing a test process started outlives it once it ends, on its own or cancelled at its
+// allowance: not a process orphaned out of its tree, nor one in a session and process group of
+// its own, as a test's own commands are when it runs them through bounded.
+func TestNothingATestProcessStartedOutlivesIt(t *testing.T) {
+	t.Cleanup(func() { testCgroup = "" })
+	testCgroup = ""
+	for _, cancelled := range []bool{false, true} {
+		name := "ended on its own"
+		if cancelled {
+			name = "cancelled"
+		}
+		t.Run(name, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "grandchild")
+			script := `setsid sh -c 'sleep 300 & echo $! > "$0"' "$0"`
+			if cancelled {
+				script += "; sleep 300"
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := bounded("a test", exec.CommandContext(ctx, "sh", "-c", script, pidFile), nil) //nolint:gosec // a file of this test
+				done <- err
+			}()
+			var grandchild int
+			for deadline := time.Now().Add(10 * time.Second); grandchild == 0; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the test process never started its grandchild")
+				}
+				raw, _ := os.ReadFile(pidFile)
+				grandchild, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+			}
+			t.Cleanup(func() {
+				if p, err := os.FindProcess(grandchild); err == nil {
+					_ = p.Kill()
+				}
+			})
+			if cancelled {
+				cancel()
+			}
+			<-done
+			for deadline := time.Now().Add(5 * time.Second); alive(grandchild); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("process %d, which the test process started, outlived it", grandchild)
+				}
+			}
+		})
 	}
 }
 
