@@ -220,6 +220,26 @@ func TestASignatureThatIsNotABundleIsRefused(t *testing.T) {
 	}
 }
 
+// A policy with no trust root refuses a signature that passes everything else, not a panic.
+func TestAPolicyWithNoTrustRootRefuses(t *testing.T) {
+	signed, err := os.ReadFile("testdata/spin-boot-v20260928.07.sigstore.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spinBoot, err := hex.DecodeString("981491e91956745dc4117a7f6ab3cb8cb03067cddeb89a8c0dea88846ef081a9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := WorkflowsUnder(nil, "refs/tags/v20260928.07", "https://github.com/spin-stack/spin/.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.Check(signed, spinBoot)
+	if err == nil || !strings.Contains(err.Error(), "no trust root") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 // The policy as it runs reads go-tools' pinned root and names each workflow at the ref.
 func TestWorkflowsIsUnderThePinnedRoot(t *testing.T) {
 	p, err := Workflows("refs/heads/main", "https://github.com/spin-stack/ami/.github/workflows/release.yml")
