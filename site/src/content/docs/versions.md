@@ -217,6 +217,10 @@ pull request of the same `-label` it supersedes, with a comment that says which.
 cannot be moved is listed in the body and fails the run, after the others are proposed. Each
 entry's `note` is in the body, as what to check before merging.
 
+What refresh reads of GitHub's API is asked again when the API has
+[a bad moment](#a-server-having-a-bad-moment). What it writes - the pull request, a comment, a
+close, a branch deleted - is sent once: a write with no answer may have been done.
+
 A bump to another major version - the first number of the version, `v13.3.0` to `v14.0.0` - is
 not committed: the body lists it as a person's, who moves it with `versions bump <name>`, and the
 run does not fail for it. A schedule would otherwise take a new major the day it is tagged. A

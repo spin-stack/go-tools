@@ -99,10 +99,12 @@ answer on the commit - never run there, or the gate's pass left a lane out - is 
 dispatched again: running it until it passes would hide what it found, so a failure refuses as
 it did. The job needs `actions: write` to dispatch.
 
-An ask the API does not answer while the release waits, a 5xx or no response, is asked again at the
-next poll: GitHub's runs API answers 500 now and then, and one is no reason to refuse a release
-that was going green. Past the wait it stops the release with what the API said. A 4xx stops it at
-once, and so does a dispatch with no answer, which may have started its run and is not made twice.
+Every ask of the API, in every subcommand, is asked again when the API does not answer it, as
+[versions](../versions/#a-server-having-a-bad-moment) asks a download again: a 500, 502, 503 or
+504, a 408, a 429 or no response, up to five times in about a minute, each wait said on stderr. GitHub's API answers
+502 for an ask it answers a minute later, and one is no reason to fail a run or refuse a release.
+What outlasts that stops the command with what the API said. A 4xx stops it at once, and a
+dispatch is made once whatever it was answered: one with no answer may have started its run.
 
 `GH_DISPATCH_TOKEN` is what the dispatch is made with, `GH_TOKEN`'s when unset. GitHub sends no
 `workflow_run` for a run `GITHUB_TOKEN` started, so a workflow that re-runs what lost its spot

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	retrying "github.com/spin-stack/go-tools/internal/fetch"
 	"github.com/spin-stack/go-tools/versions"
 	"github.com/spin-stack/go-tools/versions/upstream"
 )
@@ -387,7 +388,7 @@ func (g *github) do(ctx context.Context, method, path string, body, into any) er
 	}
 	req.Header.Set("Authorization", "Bearer "+g.token)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := retrying.Client.Do(req)
 	if err != nil {
 		return err
 	}

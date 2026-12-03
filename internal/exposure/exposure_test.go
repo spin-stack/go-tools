@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/spin-stack/go-tools/internal/exposure"
+	"github.com/spin-stack/go-tools/internal/fetch"
 	"github.com/spin-stack/go-tools/internal/gittest"
 )
 
@@ -206,4 +207,23 @@ func TestGitHubsSideIsReadEveryPage(t *testing.T) {
 
 	_, _, err = exposure.GitHub{API: srv.URL, Token: "tok"}.Surfaces(t.Context(), "o/missing", nil)
 	assert.ErrorContains(t, err, "404")
+}
+
+// GitHub's bad moment is asked again rather than being what the repository is said to be.
+func TestGitHubsBadMomentIsAskedAgain(t *testing.T) {
+	fetch.Hurried(t)
+	var asked int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		if asked == 1 {
+			http.Error(w, "Server Error", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"private":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	private, err := exposure.GitHub{API: srv.URL, Token: "tok"}.Private(t.Context(), "o/r")
+	require.NoError(t, err)
+	assert.True(t, private)
+	assert.Equal(t, 2, asked)
 }

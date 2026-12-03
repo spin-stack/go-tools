@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	retrying "github.com/spin-stack/go-tools/internal/fetch"
 	"github.com/spin-stack/go-tools/internal/gittest"
 )
 
@@ -397,4 +398,30 @@ func TestARefreshByTheCommandAnEntryNamesMovesIt(t *testing.T) {
 	r := refresher{file: "versions.yaml", by: "spin-machine-dev refresh", git: runGit, label: "versions", base: "main", out: &out}
 	require.NoError(t, r.refresh(t.Context(), []string{"snapshot"}))
 	assert.Contains(t, out.String(), "| snapshot |")
+}
+
+// GitHub's bad moment is asked again when refresh reads, and never when it writes: a pull request
+// asked for twice would be opened twice.
+func TestRefreshReadsThroughGitHubsBadMomentAndWritesOnce(t *testing.T) {
+	retrying.Hurried(t)
+	asked := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked[r.Method]++
+		if asked[r.Method] == 1 {
+			http.Error(w, "Server Error", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"html_url":"https://github.com/o/r/pull/9"}]`)) //nolint:errcheck // a test server's answer
+	}))
+	t.Cleanup(srv.Close)
+	g := &github{api: srv.URL, repo: "o/r", token: "tok"}
+
+	got, err := g.proposed(t.Context(), "refresh/versions")
+	require.NoError(t, err)
+	assert.Equal(t, "https://github.com/o/r/pull/9", got)
+	assert.Equal(t, 2, asked[http.MethodGet])
+
+	_, err = g.create(t.Context(), "main", "refresh/versions", "t", "b")
+	require.ErrorContains(t, err, "502 Bad Gateway")
+	assert.Equal(t, 1, asked[http.MethodPost])
 }
