@@ -1,10 +1,13 @@
 // Package sigcheck holds a Sigstore bundle to the GitHub Actions workflows that may have signed it:
-// a keyless signature over exactly the bytes asked about, by one of the workflow files named, at
-// exactly the ref named. A pattern would let another branch or another workflow pass for the one
-// asked, so there is none.
+// a keyless signature with an ECDSA P-256 certificate over exactly the bytes asked about, by one of
+// the workflow files named, at exactly the ref named. A pattern would let another branch or another
+// workflow pass for the one asked, so there is none.
 package sigcheck
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"errors"
 	"fmt"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
@@ -51,8 +54,8 @@ func WorkflowsUnder(trust root.TrustedMaterial, ref string, workflows ...string)
 	return p, nil
 }
 
-// Policy is a keyless signature by one of Identities, with one signed certificate timestamp, one
-// transparency log entry and one observed timestamp, under Trust.
+// Policy is a keyless signature by one of Identities with an ECDSA P-256 certificate, with one
+// signed certificate timestamp, one transparency log entry and one observed timestamp, under Trust.
 type Policy struct {
 	Trust      root.TrustedMaterial
 	Identities []verify.CertificateIdentity
@@ -75,6 +78,9 @@ func (p Policy) check(e verify.SignedEntity, sum []byte) error {
 	if len(p.Identities) == 0 {
 		return fmt.Errorf("no identity to check its signature against")
 	}
+	if err := p256(e); err != nil {
+		return err
+	}
 	opt := []verify.VerifierOption{
 		verify.WithTransparencyLog(1),
 		verify.WithObserverTimestamps(1), // mutate-exempt: cosign's bundle has two - its log entry's time and a timestamp authority's - so one or two takes the same bundles
@@ -94,4 +100,23 @@ func (p Policy) check(e verify.SignedEntity, sum []byte) error {
 		return fmt.Errorf("it is not what the workflow signed: %w", err)
 	}
 	return nil
+}
+
+// p256 refuses a signature whose certificate's key is not ECDSA P-256, before Sigstore's library
+// verifies it. Keyless signing in a workflow, cosign's and GitHub's attest action's, certifies no
+// other key, so no signature a policy names is refused; and a key the library verifies wrongly, as
+// it did Ed25519's small-order points (GHSA-2j42-fv92-333f), is never verified at all.
+func p256(e verify.SignedEntity) error {
+	content, err := e.VerificationContent()
+	if err != nil {
+		return fmt.Errorf("its signature has no certificate: %w", err)
+	}
+	cert := content.Certificate()
+	if cert == nil {
+		return errors.New("its signature has no certificate: it is signed with a key")
+	}
+	if k, ok := cert.PublicKey.(*ecdsa.PublicKey); ok && k.Curve == elliptic.P256() {
+		return nil
+	}
+	return fmt.Errorf("its certificate's key is not ECDSA P-256: %s", cert.PublicKeyAlgorithm)
 }

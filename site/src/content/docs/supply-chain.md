@@ -88,6 +88,11 @@ keyless signature over exactly the bytes asked about, by one of those GitHub Act
 at exactly that ref, under `trustroot`'s root. There are no patterns: another branch, a pull
 request's merge ref or another workflow of the same repository does not pass.
 
+The certificate's key has to be ECDSA P-256. Keyless signing in a workflow, by cosign or by
+GitHub's attest action, certifies no other key. A bundle with an Ed25519, RSA or other ECDSA key is
+refused before Sigstore's library verifies it, so a library bug with one of those keys, such as
+the Ed25519 small-order bug (GHSA-2j42-fv92-333f), does not reach a check made with `sigcheck`.
+
 ```go
 policy, err := sigcheck.Workflows("refs/heads/main",
 	"https://github.com/spin-stack/ami/.github/workflows/release.yml")
