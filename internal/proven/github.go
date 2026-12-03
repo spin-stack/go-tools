@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/spin-stack/go-tools/internal/fetch"
 )
 
 // GitHub reads one repository's runs, jobs, logs and commits.
@@ -62,10 +64,7 @@ func (g GitHub) Dispatch(ctx context.Context, workflow, ref string) error {
 	if token := cmp.Or(g.DispatchToken, g.Token); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	client := g.HTTP
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := cmp.Or(g.HTTP, fetch.Client)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -224,35 +223,21 @@ func (g GitHub) do(ctx context.Context, u, accept string) (*http.Response, error
 		// The client drops it on a redirect to another host: a log's signed URL takes none.
 		req.Header.Set("Authorization", "Bearer "+g.Token)
 	}
-	client := g.HTTP
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := cmp.Or(g.HTTP, fetch.Client)
 	resp, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %w", err, ErrUnavailable)
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512)) // mutate-exempt: how much of a refusal is quoted
 		_ = resp.Body.Close()
-		switch {
-		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 			return nil, fmt.Errorf("GET %s: %s: %s: %w", u, resp.Status, strings.TrimSpace(string(body)), ErrGone)
-		case resp.StatusCode >= http.StatusInternalServerError:
-			return nil, fmt.Errorf("GET %s: %s: %s: %w", u, resp.Status, strings.TrimSpace(string(body)), ErrUnavailable)
 		}
 		return nil, fmt.Errorf("GET %s: %s: %s", u, resp.Status, strings.TrimSpace(string(body)))
 	}
 	return resp, nil
 }
-
-// ErrUnavailable is an ask the API did not answer: a 5xx, or no response at all. It says nothing
-// about what was asked, and the same ask a little later is answered: spin's release run
-// 45650155614 was refused 22 minutes into its wait by one 500 from the runs API.
-var ErrUnavailable = errors.New("the API did not answer")
 
 // ErrGone is what the API answers for a log or an artifact it no longer holds: a job's log is
 // kept for a while, then its blob is deleted, and a run from last week has jobs whose logs are a

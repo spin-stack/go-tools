@@ -1,7 +1,6 @@
 package proven_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/spin-stack/go-tools/internal/fetch"
 	"github.com/spin-stack/go-tools/internal/gittest"
 	"github.com/spin-stack/go-tools/internal/proven"
 )
@@ -110,33 +110,40 @@ func TestTheClientReadsOneRepository(t *testing.T) {
 	require.ErrorContains(t, err, "x.yml")
 }
 
-// What the API did not answer - a 5xx, or no response - is ErrUnavailable, to be asked again; what
-// it refused is not, and neither is a cancelled ask.
-func TestAnAskTheAPIDidNotAnswerIsToBeAskedAgain(t *testing.T) {
+// The API's bad moment is asked again, and a refusal is the answer at once: a 502 the API answers
+// a minute later is no reason to fail the run. A dispatch is made once whatever it was answered,
+// since one that got no answer may have started its run.
+func TestTheAPIsBadMomentIsAskedAgain(t *testing.T) {
+	fetch.Hurried(t)
+	asked := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		status, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/o/r/commits/"))
-		http.Error(w, "said", status)
+		asked[r.Method+" "+r.URL.Path]++
+		switch status, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/o/r/commits/")); {
+		case r.Method == http.MethodPost:
+			http.Error(w, "Server Error", http.StatusBadGateway)
+		case status != 0 && asked[r.Method+" "+r.URL.Path] == 1:
+			http.Error(w, "said", status)
+		default:
+			_, _ = w.Write([]byte(`{"commit": {"tree": {"sha": "t"}}}`))
+		}
 	}))
 	t.Cleanup(srv.Close)
 	gh := proven.GitHub{API: srv.URL, Repo: "o/r"}
 	for _, status := range []int{500, 502, 503, 504} {
-		_, err := gh.Tree(t.Context(), strconv.Itoa(status))
-		require.ErrorIs(t, err, proven.ErrUnavailable, "%d", status)
+		tree, err := gh.Tree(t.Context(), strconv.Itoa(status))
+		require.NoError(t, err, "%d", status)
+		assert.Equal(t, "t", tree)
+		assert.Equal(t, 2, asked["GET /repos/o/r/commits/"+strconv.Itoa(status)], "%d", status)
 	}
-	for _, status := range []int{401, 403, 404, 422} {
+	for _, status := range []int{401, 403, 422} {
 		_, err := gh.Tree(t.Context(), strconv.Itoa(status))
-		require.Error(t, err)
-		require.NotErrorIs(t, err, proven.ErrUnavailable, "%d", status)
+		require.ErrorContains(t, err, "said", "%d", status)
+		assert.Equal(t, 1, asked["GET /repos/o/r/commits/"+strconv.Itoa(status)], "%d", status)
 	}
 
-	cancelled, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err := gh.Tree(cancelled, "500")
-	require.NotErrorIs(t, err, proven.ErrUnavailable, "a cancelled ask is not the API's moment")
-
-	srv.Close()
-	_, err = gh.Tree(t.Context(), "200")
-	require.ErrorIs(t, err, proven.ErrUnavailable, "no response at all")
+	err := gh.Dispatch(t.Context(), "kvm.yml", "main")
+	require.ErrorContains(t, err, "502 Bad Gateway")
+	assert.Equal(t, 1, asked["POST /repos/o/r/actions/workflows/kvm.yml/dispatches"])
 }
 
 // clone is a repository with a chain of commits, each a file more, and a commit on a branch with

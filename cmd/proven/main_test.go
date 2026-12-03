@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/spin-stack/go-tools/internal/fetch"
 	"github.com/spin-stack/go-tools/internal/gittest"
 )
 
@@ -698,10 +699,9 @@ func TestReleaseWaitsForARunStillGoingUntilTheWaitIsUp(t *testing.T) {
 	assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\n::error::kvm.yml is still running on "+f.main[1]+" (in_progress): release once it has passed: k9\n", out)
 }
 
-// The API's bad moment is not an answer: a 500, or no response, while the release waits is asked
-// again at the next poll, and a 4xx still stops it at once. One that lasts past the wait stops it
-// with what the API said.
-func TestReleaseAsksAgainWhenTheAPIDidNotAnswer(t *testing.T) {
+// The API's bad moment is ridden out where it is asked, waiting or not: a 500 is asked again, and a
+// 4xx stops the release at once. One that outlasts the asking stops it with what the API said.
+func TestTheAPIsBadMomentIsNotTheAnswer(t *testing.T) {
 	const runs = "/repos/o/r/actions/workflows/ci.yml/runs"
 	for name, tc := range map[string]struct {
 		before []int
@@ -710,13 +710,15 @@ func TestReleaseAsksAgainWhenTheAPIDidNotAnswer(t *testing.T) {
 	}{
 		"a 500 while it waits": {before: []int{500, 502}, wait: "1m"},
 		"a 403":                {before: []int{403}, wait: "1m", want: "403 Forbidden"},
-		"a 500 with no wait":   {before: []int{500}, wait: "0", want: "500 Internal Server Error"},
-		"a 500 past the wait":  {before: slices.Repeat([]int{500}, 1000), wait: "50ms", want: "500 Internal Server Error"},
+		"a 500 with no wait":   {before: []int{500}, wait: "0"},
+		"a 500 that lasts":     {before: slices.Repeat([]int{500}, 5), wait: "1m", want: "500 Internal Server Error"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
 			fastPoll(t)
+			fetch.Hurried(t)
 			f.dispatched, f.dispatchedOn = "success", f.main[1]
+			f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[1], Event: "push", Status: "completed", Conclusion: "success", URL: "k9"}}
 			f.before = map[string][]int{runs: tc.before}
 			var err error
 			out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", tc.wait}) })
@@ -725,7 +727,7 @@ func TestReleaseAsksAgainWhenTheAPIDidNotAnswer(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, "kvm.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1m0s\nci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k99\n", out)
+			assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k9\n", out)
 		})
 	}
 }

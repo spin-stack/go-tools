@@ -1,6 +1,7 @@
 package exposure
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/spin-stack/go-tools/internal/fetch"
 )
 
 // GitHub reads what a repository shows besides its commits.
@@ -156,10 +159,7 @@ func (g GitHub) get(ctx context.Context, url string, into any, link *string) err
 	if g.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+g.Token)
 	}
-	client := g.HTTP
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := cmp.Or(g.HTTP, fetch.Client)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

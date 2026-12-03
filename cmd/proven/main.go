@@ -367,16 +367,7 @@ func release(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, wor
 	for {
 		v, waiting, err := round()
 		if err != nil {
-			// A dispatch's error is never ErrUnavailable: a POST that got no answer may have
-			// started its run, and is not made again.
-			if !errors.Is(err, proven.ErrUnavailable) || !time.Now().Before(deadline) {
-				return err
-			}
-			fmt.Fprintf(os.Stderr, "%v: asked again in %s\n", err, poll)
-			if err := pause(ctx); err != nil {
-				return err
-			}
-			continue
+			return err
 		}
 		// A re-run takes a minute to start: until it has, the run reads failed.
 		switch {

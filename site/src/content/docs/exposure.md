@@ -99,7 +99,9 @@ exposure [-allow file] [-patterns file] [-gitleaks-config path] [-mirror dir] [-
 
 It needs `git`, `go` (gitleaks runs as `go run` at the pinned version) and, for a private
 repository, a GitHub token: `GITHUB_TOKEN`, or `gh auth token`. It exits 0 when every finding is
-answered, 1 when one is not, and 2 when it could not read the repository. The website takes seconds,
+answered, 1 when one is not, and 2 when it could not read the repository. An ask of the API that
+it does not answer is asked again, as [versions](../versions/#a-server-having-a-bad-moment) asks
+a download again. The website takes seconds,
 spin's 6432 commits about 35.
 
 It is a check for the day before a repository goes public, and for a repository that already is,

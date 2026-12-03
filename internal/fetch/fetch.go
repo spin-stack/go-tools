@@ -160,13 +160,17 @@ func answered(url string, resp *http.Response) error {
 	return fmt.Errorf("%s answered %s", url, resp.Status)
 }
 
-// try makes the request until use answers, an attempt fails in a way another would not mend, or
-// the attempts or the time for them run out. Each wait is said on stderr: a job that sits for a
-// minute says why.
+// try makes the request until use answers.
 func (p retry) try(ctx context.Context, method, url string, use func(*http.Response, io.Reader) error) error {
+	return p.loop(ctx, func() error { return p.once(ctx, method, url, use) })
+}
+
+// loop makes attempt until it answers, fails in a way another would not mend, or the attempts or
+// the time for them run out. Each wait is said on stderr: a job that sits for a minute says why.
+func (p retry) loop(ctx context.Context, once func() error) error {
 	var spent time.Duration
 	for attempt := 1; ; attempt++ {
-		err := p.once(ctx, method, url, use)
+		err := once()
 		var a *again
 		if !errors.As(err, &a) {
 			return err
