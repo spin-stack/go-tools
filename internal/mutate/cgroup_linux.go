@@ -121,7 +121,7 @@ func confined(what string, cmd *exec.Cmd) (exceeded bool, err error) {
 	}
 	defer func() { _ = fd.Close() }()
 
-	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(fd.Fd())}
+	cmd.SysProcAttr.UseCgroupFD, cmd.SysProcAttr.CgroupFD = true, int(fd.Fd()) // endsWithRun made it, and its death signal stays
 	// A process cmd started and left running holds its output open, and Wait would wait for it
 	// for ever; release kills it once cmd is done.
 	cmd.WaitDelay = time.Second
