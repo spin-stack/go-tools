@@ -92,6 +92,7 @@ The certificate's key has to be ECDSA P-256. Keyless signing in a workflow, by c
 GitHub's attest action, certifies no other key. A bundle with an Ed25519, RSA or other ECDSA key is
 refused before Sigstore's library verifies it, so a library bug with one of those keys, such as
 the Ed25519 small-order bug (GHSA-2j42-fv92-333f), does not reach a check made with `sigcheck`.
+A repository that verifies with Sigstore's library itself calls `sigcheck.P256` before it does.
 
 ```go
 policy, err := sigcheck.Workflows("refs/heads/main",
