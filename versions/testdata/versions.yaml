@@ -44,6 +44,7 @@
   kind: date
   version: 20260914T000000Z # the day the archive is read as of
   track: today
+  bump: spin-os upgrade
 
 - name: google-crc32c
   kind: pypi
