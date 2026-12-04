@@ -405,3 +405,50 @@ func TestThisRepositoryTakesTheTasksItShips(t *testing.T) {
 		}
 	}
 }
+
+// This repository's release:module tags SHA once, and a run after one that did, or one that met
+// a GitHub not answering, passes; a tag that names another commit is refused. reads is what gh
+// answers each read of the tag in turn, a commit or the status it fails with; create the status
+// the create fails with, or empty for a tag made.
+func TestReleaseModuleTagsTheCommitOnceWhateverGitHubAnswered(t *testing.T) {
+	const sha, other = "0123abc", "4567def"
+	read := "gh api repos/{owner}/{repo}/git/ref/tags/v0.0.1 --jq .object.sha"
+	create := "gh api repos/{owner}/{repo}/git/refs -f ref=refs/tags/v0.0.1 -f sha=" + sha
+	for name, c := range map[string]struct {
+		reads, create string
+		ran           []string
+		says          string
+	}{
+		"no tag":                           {reads: "404", ran: []string{read, create}},
+		"tagged already":                   {reads: sha, ran: []string{read}},
+		"tagged as another":                {reads: other, ran: []string{read}, says: "v0.0.1 names " + other + ", not " + sha},
+		"a read that 502s, of a tag there": {reads: "502 " + sha, create: "422", ran: []string{read, create, read}},
+		"a read that 502s, of a tag there as another": {reads: "502 " + other, create: "422", ran: []string{read, create, read}, says: "v0.0.1 names " + other + ", not " + sha},
+		"neither created nor read":                    {reads: "502 502", create: "502", ran: []string{read, create, read}, says: "v0.0.1 could be neither created nor read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin, log := t.TempDir(), filepath.Join(t.TempDir(), "log")
+			gh := "#!/bin/sh\necho \"gh $*\" >> '" + log + "'\n" +
+				`case "$2" in */git/refs) [ -z "$CREATE" ] && exit 0; echo "HTTP $CREATE" >&2; exit 1 ;; esac` + "\n" +
+				`answer=$(echo $READS | cut -d' ' -f$(grep -c git/ref/tags '` + log + `'))` + "\n" +
+				`case "$answer" in [0-9][0-9][0-9]) echo "HTTP $answer" >&2; exit 1 ;; esac` + "\n" +
+				`echo "$answer"` + "\n"
+			if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o700); err != nil { //nolint:gosec // a program the test runs
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), taskExe(t), "--dir", "../..", "release:module", "SHA="+sha, "MODULE=v0.0.1") //nolint:gosec // the Task `task test` runs under
+			cmd.Env = []string{
+				"PATH=" + bin + string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin",
+				"HOME=" + t.TempDir(), "READS=" + c.reads, "CREATE=" + c.create,
+			}
+			out, err := cmd.CombinedOutput()
+			logged, _ := os.ReadFile(log) //nolint:errcheck // absent when gh was not run, which the comparison says
+			if ran := strings.Split(strings.TrimSuffix(string(logged), "\n"), "\n"); !slices.Equal(ran, c.ran) {
+				t.Errorf("ran:\n  %s\nwant:\n  %s", strings.Join(ran, "\n  "), strings.Join(c.ran, "\n  "))
+			}
+			if passed := err == nil; passed != (c.says == "") || !strings.Contains(string(out), c.says) {
+				t.Errorf("passed=%t, want a refusal saying %q (none: a pass):\n%s", passed, c.says, out)
+			}
+		})
+	}
+}

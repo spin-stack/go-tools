@@ -198,10 +198,15 @@ tasks:
       vars: [SHA, MODULE]
     cmds:
       # gh prints a 404's body on stdout and exits 1: its status says there is no tag, not its output.
+      # A read that failed is no tag, or GitHub not answering (a 5xx), so a create that failed - a
+      # 422 for a tag that is there - is followed by the tag read again, which decides.
       - |
-        if ! at=$(gh api "repos/{owner}/{repo}/git/ref/tags/{{.MODULE}}" --jq .object.sha 2>/dev/null); then
-          gh api "repos/{owner}/{repo}/git/refs" -f ref="refs/tags/{{.MODULE}}" -f sha="{{.SHA}}" > /dev/null
-        elif [ "$at" != "{{.SHA}}" ]; then
+        tag() { gh api "repos/{owner}/{repo}/git/ref/tags/{{.MODULE}}" --jq .object.sha; }
+        if ! at=$(tag 2>/dev/null); then
+          gh api "repos/{owner}/{repo}/git/refs" -f ref="refs/tags/{{.MODULE}}" -f sha="{{.SHA}}" > /dev/null && exit 0
+          at=$(tag) || { echo "{{.MODULE}} could be neither created nor read" >&2; exit 1; }
+        fi
+        if [ "$at" != "{{.SHA}}" ]; then
           echo "{{.MODULE}} names $at, not {{.SHA}}" >&2
           exit 1
         fi
