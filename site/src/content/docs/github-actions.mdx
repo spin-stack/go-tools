@@ -28,7 +28,9 @@ and finds it by diffing against the branch point, which a shallow clone does not
 **Task from go-tools' latest release.** `uses: spin-stack/go-tools` puts go-tools' task on PATH:
 the Task go-tools pins, with the latest release's commands. A release of go-tools is in the next
 run, with no pull request in the repository; the action's own pin moves with Dependabot's other
-`uses:`, and an older pin installs the same release.
+`uses:`, and an older pin installs the same release. A download that fails is tried again, as
+every go-tools download is: five attempts, about 4, 8, 16 and 32 seconds apart, each wait said in
+the step's log.
 
 **What a run already answered.** A runner starts empty, and setup-go keeps only Go's module and
 build caches, so without the cache steps every run redoes work no change asked for:
