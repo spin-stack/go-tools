@@ -16,7 +16,7 @@ builds each binary of the repository and reads the answer from the linker itself
 linkweight -roots ./cmd/...
 ```
 
-For each main package it says four things:
+For each main package, but those `-skip` names (comma-separated, as `./cmd/x`), it says four things:
 
 - **Weight.** The bytes each module puts in the binary, its code and its share of the runtime's
   per-function table (`.gopclntab`, a third of a large Go binary and in no symbol). Memory reserved

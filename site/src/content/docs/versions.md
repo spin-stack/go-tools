@@ -36,7 +36,8 @@ date.
 
 `version` is what a person reads; `pin` is what makes it exact. `track` says how to find a newer
 one, and `note` tells whoever bumps it what to test afterwards. The
-[reference](../versions/reference/) lists every kind and track.
+[reference](../versions/reference/) lists every kind and track. Every command reads
+`versions.yaml` in the directory it runs in, or the file `-file` names.
 
 ## Using the pins
 
@@ -118,6 +119,9 @@ versions bump kernel          # to the newest the track finds
 versions bump kernel 7.2.9    # or to a version you name
 ```
 
+`check`'s last line names the command that moves an entry: `versions bump`, or with `-task`, which
+the common `task versions` passes, `task bump`.
+
 A bump downloads what the new version names and pins its hash; for an image, it asks the registry
 for the digest. It builds nothing, and the entry's `note` says what to run before committing.
 
@@ -176,7 +180,8 @@ another.
 ## A refresh, on a schedule
 
 `refresh` is the bump a workflow runs: each entry named moved to its newest, one commit each, and
-with `-propose`, those commits pushed and opened as one pull request.
+with `-propose`, those commits pushed and opened as one pull request into `-base` (`main` by
+default).
 
 ```yaml title="Taskfile.yml"
 refresh:

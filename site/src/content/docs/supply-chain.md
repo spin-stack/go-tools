@@ -16,8 +16,8 @@ cosign attest-blob --type slsaprovenance1 --predicate provenance.json <files>
 
 Run in a GitHub Actions workflow, it writes the [SLSA v1](https://slsa.dev/spec/v1.0/provenance)
 provenance predicate of that run: the workflow at its ref is the builder, and the inputs are the
-repository at its commit plus every pin in [versions.yaml](../versions/). There is no timestamp in
-it, so the same run gives the same bytes. Package `provenance` does the same for a build that adds
+repository at its commit plus every pin in [versions.yaml](../versions/) (`-versions` names another
+file). There is no timestamp in it, so the same run gives the same bytes. Package `provenance` does the same for a build that adds
 inputs of its own (`Build`'s extra).
 
 ## sbom: what is inside
@@ -26,16 +26,16 @@ inputs of its own (`Build`'s extra).
 sbom <kind> -name <subject> -version <v> -out <file> ...
 ```
 
-Writes a CycloneDX 1.6 SBOM from what a build actually read:
+`sbom` writes a CycloneDX 1.6 SBOM from what a build actually read:
 
 | kind | from |
 |---|---|
 | `go` | the build info of Go binaries |
 | `apko` | an `apko.lock.json` |
-| `dpkg` | a `<package> <version> <arch>` listing |
-| `apk` | an apk database; `-only` what is shipped, the rest is formulation |
+| `dpkg` | a `<package> <version> <arch>` listing; `-distro` the distribution it is (`ubuntu`) |
+| `apk` | an apk database; `-distro` the distribution it is, `-only` what is shipped, the rest is formulation |
 | `pnpm` | a lockfile's runtime dependencies |
-| `pins` | `versions.yaml` entries |
+| `pins` | `versions.yaml` entries (`-versions` names another file); `-patches <name>=<dir>` says that entry was built with dir's `*.patch` applied |
 | `file` | one file, by its hash |
 
 `sbom merge -subject <file>` nests SBOMs under the file they describe. `sbom check` fails on a
@@ -62,7 +62,7 @@ as taskgate's `-command` lets a step be the repository's command rather than a t
 release workflows to no push trigger and every job on `refs/heads/main`.
 
 A workflow can't say which files a glob matched, so the step right before an upload checks the
-directory itself:
+directory itself, with the `attestgate` command:
 
 ```sh
 attestgate files -require provenance -except checksums.txt dist/

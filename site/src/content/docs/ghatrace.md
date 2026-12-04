@@ -31,7 +31,8 @@ this page from that run, so it is always what the code draws
 
 ## What `run` writes
 
-`run` reads its own run (`$GITHUB_RUN_ID`, or `-run` with an id or a run's URL) with
+`run` reads its own run (`$GITHUB_RUN_ID`, or `-run` with an id or a run's URL) in
+`$GITHUB_REPOSITORY` (or `-repo owner/name`, which a run's URL already says) with
 `$GH_TOKEN` or `$GITHUB_TOKEN`, which needs `actions: read`. It writes three things:
 
 - **The run's summary** (`$GITHUB_STEP_SUMMARY`, or stdout off a runner): the wall time, the
@@ -102,8 +103,9 @@ Parts that run side by side in one step overlap, and by the time alone a part of
 other too: a span whose `Parent` names the span it belongs to goes under that one.
 
 A job uploads that file as an artifact whose name starts with `ghatrace-`, and `run` reads every
-such artifact of the run. A span goes under the step that ran it, in the job whose runner
-recorded it, and inside any span that contains it.
+such artifact of the run (`-artifacts` names another start; empty reads none), and the `*.jsonl`
+files under a directory given with `-spans` as well. A span goes under the step that ran it, in
+the job whose runner recorded it, and inside any span that contains it.
 
 **What a span's command used.** `span` and `gotest` wait for their command, and the kernel hands
 the waiting process what the command used, which they record with the command's span (`usage`;
@@ -144,7 +146,8 @@ ends, as it ends every process the job started (they carry the job's `RUNNER_TRA
 job's log says `Terminate orphan process: ... (ghatrace)`). Each sample is written as it is taken,
 so nothing waits on that end, and a reader of the file while the sampler writes leaves out a last
 line not yet whole. A job that starts it twice has one sampler; it stops on its own after six
-hours (`-for`), should nothing end it, or when a sample cannot be written.
+hours (`-for`), should nothing end it, or when a sample cannot be written. With `-foreground` it
+samples in the step's own process instead, and the step lasts until `-for` has passed.
 
 What a machine does not have is not sampled, and `sample` says so: a kernel without PSI has no
 pressure, a container no disk of its own. Off Linux there is nothing to read, and off a runner
