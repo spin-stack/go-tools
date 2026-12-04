@@ -23,7 +23,16 @@ runs:
         dir="$RUNNER_TEMP/go-tools"
         mkdir -p "$dir"
         cd "$dir"
-        gh release download --repo spin-stack/go-tools --clobber --pattern checksums.txt --pattern "$archive"
+        # fetch.Client's patience, in shell: this runs before go-tools is here. gh exits 1 on a 4xx
+        # as on a 5xx, so a 401 or 404 is asked again too, for about a minute; the token is the
+        # job's and the latest release has its files, so neither is expected.
+        n=1
+        until gh release download --repo spin-stack/go-tools --clobber --pattern checksums.txt --pattern "$archive"; do
+          [ "$n" -lt 5 ] || { echo "go-tools: no release download after $n attempts" >&2; exit 1; }
+          echo "go-tools: trying again in $((2 << n))s (attempt $((n + 1))/5)" >&2
+          sleep $((2 << n))
+          n=$((n + 1))
+        done
         sum=sha256sum
         command -v sha256sum >/dev/null || sum="shasum -a 256"
         grep "  $archive\$" checksums.txt | $sum -c -
