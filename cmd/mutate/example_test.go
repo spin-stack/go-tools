@@ -43,7 +43,7 @@ func TestTheExampleTheSiteShows(t *testing.T) {
 		}
 		want, err := os.ReadFile(path)
 		require.NoError(t, err)
-		assert.Equal(t, string(want), said)
+		assert.Equal(t, string(want), said, "mutate printed what %s does not say: UPDATE_GOLDEN=1 rewrites it, and the site's mutate page shows it", path)
 	}
 	// What the page opens with: the tests execute every statement, and still let an edit through.
 	cover := exec.Command("go", "test", "-cover", "./...")
