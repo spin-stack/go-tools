@@ -5,8 +5,9 @@ description: Not a check - a report of which commit of a repository each place t
 
 Some repositories make files others copy: brand's stylesheets and marks are committed into the
 dashboard, the website and the blog. A copy says nothing about where it came from, and a
-repository that changes an output cannot see who still has the old one. `consumers.toml` names
-every place that copies, and `consumers` reads each one and says where it is.
+repository that changes an output cannot see who still has the old one. `consumers.toml` (or the
+file `-table` names) names every place that copies, and `consumers` reads each one and says where
+it is.
 
 ```toml title="consumers.toml"
 name = "brand"            # what a consumer's versions.yaml calls this repository
@@ -48,8 +49,9 @@ for those words reads `packages` and `package` now.
 
 It exits 0 whatever it finds. A consumer that is behind is that repository's to fix, and the
 gate of the one it copies from must not fail for it. A repository that cannot be read is said
-so, and the others are still reported. The clone it runs in has to hold the commits the
-consumers pin, which a shallow clone does not.
+so, and the others are still reported. The clone it runs in, or the one `-dir` names, has to
+hold the commits the consumers pin, which a shallow clone does not. Behind is counted against
+`-main`, `origin/main` by default.
 
 A field the table does not know is refused, so a misspelt `packages` is not a row held to less.
 A repository's own test can read the table with the `consumers` package's `Load`, to hold it to
