@@ -3,6 +3,7 @@ package versions
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -29,6 +30,26 @@ func TestTheFileReadsAndRewritesItselfUnchanged(t *testing.T) {
 		}
 		if string(out) != string(raw) {
 			t.Fatalf("rewriting %s as it is changed the file:\n%s", e.Name, out)
+		}
+	}
+}
+
+// Every repository reads versions.yaml with the go-tools its go.mod requires, which refuses a field
+// it does not know. So a field, once released, stays: the fixture has every one, and a field
+// renamed or removed fails to read it.
+func TestTheFixtureHasEveryFieldAnEntryTakes(t *testing.T) {
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(raw); err != nil {
+		t.Fatal(err)
+	}
+	entry := reflect.TypeFor[Entry]()
+	for i := range entry.NumField() {
+		name, _, _ := strings.Cut(entry.Field(i).Tag.Get("yaml"), ",")
+		if !strings.Contains(string(raw), "\n  "+name+":") && !strings.Contains(string(raw), "\n- "+name+":") {
+			t.Errorf("%s has no entry with %s:, a field of Entry", fixture, name)
 		}
 	}
 }
