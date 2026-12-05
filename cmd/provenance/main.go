@@ -27,6 +27,7 @@ func run(env func(string) string, args []string, stderr io.Writer) int {
 	version := fs.String("version", "", "the release the run builds")
 	out := fs.String("out", "", "where to write the predicate")
 	pins := fs.String("versions", versions.File, "the repository's versions.yaml")
+	commit := fs.String("commit", env("GITHUB_SHA"), "the commit the run builds, the run's own by default")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -39,7 +40,17 @@ func run(env func(string) string, args []string, stderr io.Writer) int {
 		say(stderr, "provenance:", err)
 		return 2
 	}
-	p, err := provenance.Build(env, *version, v, nil)
+	// A release is cut from the newest commit of main its gates passed on, which is rarely the
+	// head the run was dispatched on, and GitHub refuses a step that sets GITHUB_SHA in its env.
+	// So the commit the predicate's first input is of comes from -commit, and the rest of the
+	// environment is the run's: the workflow, its ref and its identity are what signed.
+	built := func(k string) string {
+		if k == "GITHUB_SHA" {
+			return *commit
+		}
+		return env(k)
+	}
+	p, err := provenance.Build(built, *version, v, nil)
 	if err != nil {
 		say(stderr, err)
 		return 2

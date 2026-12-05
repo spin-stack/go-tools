@@ -20,6 +20,12 @@ repository at its commit plus every pin in [versions.yaml](../versions/) (`-vers
 file). There is no timestamp in it, so the same run gives the same bytes. Package `provenance` does the same for a build that adds
 inputs of its own (`Build`'s extra).
 
+The commit it says the repository was at is the run's own, `$GITHUB_SHA`. `-commit` names another:
+a release cut from the newest commit of main its gates passed on
+([`proven release -newest`](../proven/#release)) is built from a commit that is not the head the
+run was dispatched on, and GitHub refuses a step that sets `GITHUB_SHA` in its env. Only that
+first input moves with it; the workflow at its ref is still what signed.
+
 ## sbom: what is inside
 
 ```sh

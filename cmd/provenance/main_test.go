@@ -79,3 +79,35 @@ func TestItWritesTheRunsPredicateOrNothing(t *testing.T) {
 		})
 	}
 }
+
+// The commit the predicate is of is -commit, and the run's own when it is not given: a release is
+// built from the newest commit of main its gates passed on, which is rarely the head the run was
+// dispatched on, and GitHub refuses a step that sets GITHUB_SHA in its env. Nothing else moves
+// with it: the workflow at its ref is still what signed.
+func TestThePredicateIsOfTheCommitItIsGiven(t *testing.T) {
+	const released = "89abcdef89abcdef89abcdef89abcdef89abcdef"
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"the run's own": {want: run1["GITHUB_SHA"]},
+		"-commit":       {args: []string{"-commit", released}, want: released},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			require.NoError(t, os.WriteFile("versions.yaml", []byte(pins), 0o600))
+			var errs bytes.Buffer
+			args := append([]string{"-version", "v1", "-out", filepath.Join(dir, "p.json")}, tc.args...)
+			require.Equal(t, 0, run(func(k string) string { return run1[k] }, args, &errs), errs.String())
+			got, err := os.ReadFile(filepath.Join(dir, "p.json"))
+			require.NoError(t, err)
+			var p provenance.Predicate
+			require.NoError(t, json.Unmarshal(got, &p))
+			repo := p.BuildDefinition.ResolvedDependencies[0]
+			assert.Equal(t, map[string]string{"gitCommit": tc.want}, repo.Digest)
+			assert.Equal(t, "git+https://github.com/spin-stack/machine@refs/heads/main", repo.URI)
+			assert.Equal(t, "https://github.com/spin-stack/machine/.github/workflows/release.yml@refs/heads/main", p.RunDetails.Builder.ID)
+		})
+	}
+}

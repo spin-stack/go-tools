@@ -90,7 +90,19 @@ Refuses (exits 1) a commit the gate did not pass on, by tree, and a commit the l
 every push to main (`-also`, `kvm.yml`; empty asks only the gate) did not pass on, by sha: their
 newest run on it, since a re-run replaces a conclusion and a run cancelled for want of a machine
 is dispatched again. Each answer is a line, the refusals as `::error::` for the job's log. `-ran` is
-`tree`'s: a pass that left one of its lanes out is refused as a release's proof.
+`tree`'s: a pass that left one of its lanes out is refused as a release's proof. A release that is
+allowed writes `sha=<the commit released>`, which the rest of the workflow builds, attests and
+tags: with `-newest` that is not always the commit asked about.
+
+`-newest 20` releases a commit that is proven already rather than waiting for one that is not. A
+release is dispatched minutes after a merge, on a head no lane has started on, and then waits out
+a whole run of every lane for what the commit behind it was told an hour ago. That commit is main
+too, and tested. The last 20 commits of main from `-sha`, first-parent, are asked about in turn,
+newest first, and the first whose gates all passed is what is released: its line names it and its
+runs, and `sha=<it>` is the commit the rest of the workflow builds, attests and tags. Nothing is
+dispatched there, and the gate's runs are asked for once however far it walks, because a run
+answers by tree. With none of them passed, the release is asked of `-sha` as it was, below. `0`,
+the default, asks about `-sha` alone.
 
 `-wait 2h` makes the answers a release is missing instead of refusing for them. A workflow with no
 answer on the commit - never run there, or the gate's pass left a lane out - is dispatched on

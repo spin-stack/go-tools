@@ -124,7 +124,7 @@ func setup(t *testing.T) *fixture {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": runs})
 		case "/repos/o/r/actions/workflows/kvm.yml/runs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": f.kvmRuns()})
+			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": f.kvmOn(r.URL.Query().Get("head_sha"))})
 		case "/repos/o/r/actions/runs/4/jobs":
 			_, _ = w.Write([]byte(`{"jobs": [{"id": 41, "name": "short", "conclusion": "success"}, {"id": 42, "name": "e2e-verify:1/1", "conclusion": "success", "html_url": "j42", "labels": ["runs-on/fleet=kvm"]}]}`))
 		case "/repos/o/r/actions/runs/7/jobs":
@@ -279,7 +279,8 @@ func TestReleaseIsRefusedUntilBothPassed(t *testing.T) {
 	// By its short sha too: the API's head_sha filter wants the whole of it.
 	out = stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1][:9]}) })
 	require.NoError(t, err)
-	assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k9\n", out)
+	// sha=: the commit released, which a workflow reads to build and tag that one and no other.
+	assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k9\nsha="+f.main[1]+"\n", out)
 	assert.Contains(t, f.asked, "/repos/o/r/actions/workflows/kvm.yml/runs?head_sha="+f.main[1]+"&per_page=40")
 
 	f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[1], Event: "pull_request", Status: "completed", Conclusion: "success", URL: "k9"}}
@@ -290,6 +291,63 @@ func TestReleaseIsRefusedUntilBothPassed(t *testing.T) {
 	out = stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[0], "-also", ""}) })
 	require.ErrorIs(t, err, errRefused)
 	assert.Equal(t, "::error::ci.yml did not pass on "+f.main[0]+"'s tree (failure): u6\n", out)
+}
+
+// -newest releases the newest commit of main, first-parent from -sha, that the gates passed on
+// already: main's head when they did, and the commit behind it when the head has no answer yet.
+// Nothing is dispatched, and the commit released is sha=<it>.
+func TestReleaseIsCutFromTheNewestCommitThatPassed(t *testing.T) {
+	f := setup(t)
+	// kvm.yml passed on main~1; ci.yml did not pass on main's head (run 6).
+	f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[1], Event: "push", Status: "completed", Conclusion: "success", URL: "k9"}}
+	var err error
+	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[0], "-newest", "3"}) })
+	require.NoError(t, err)
+	assert.Equal(t, f.main[1]+" is what is released: the gates passed on it, one commit before "+f.main[0]+"\n"+
+		"ci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k9\nsha="+f.main[1]+"\n", out)
+	assert.NotContains(t, strings.Join(f.asked, " "), "/dispatches", "-newest asks, and makes no answer")
+
+	// The commit asked about is the one that passed: it is released, with no commit named before it.
+	out = stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-newest", "3"}) })
+	require.NoError(t, err)
+	assert.Equal(t, f.main[1]+" is what is released: the gates passed on it\n"+
+		"ci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k9\nsha="+f.main[1]+"\n", out)
+
+	// Two back: main's head failed and main~1 has no kvm.yml run, so main~2 is what is released.
+	// The gate's runs answer for every commit by tree, and are asked for once however far it walks.
+	f = setup(t)
+	f.kvm = []ciRun{{ID: 7, HeadSHA: f.main[2], Event: "push", Status: "completed", Conclusion: "success", URL: "k7"}}
+	out = stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[0], "-newest", "3"}) })
+	require.NoError(t, err)
+	assert.Equal(t, f.main[2]+" is what is released: the gates passed on it, 2 commits before "+f.main[0]+"\n"+
+		"ci.yml passed on "+f.main[2]+"'s tree: u3\nkvm.yml passed on "+f.main[2]+": k7\nsha="+f.main[2]+"\n", out)
+	assert.Equal(t, 1, strings.Count(strings.Join(f.asked, " "), "/actions/workflows/ci.yml/runs?"))
+}
+
+// -newest walks no further than it is given: with none of those commits passed, the release is
+// asked of -sha as it was - refused at once, or its missing answers dispatched under -wait.
+func TestReleaseFallsBackToItsOwnCommitWhenNoneOfMainPassed(t *testing.T) {
+	f := setup(t)
+	f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[1], Event: "push", Status: "completed", Conclusion: "success", URL: "k9"}}
+	var err error
+	// One commit asked about, main's head, whose gate failed: main~1 passed and is not walked to.
+	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[0], "-newest", "1"}) })
+	require.ErrorIs(t, err, errRefused)
+	assert.Equal(t, "the gates passed on no commit of main from "+f.main[0]+" back one commit: it is what the release is asked of\n"+
+		"::error::ci.yml did not pass on "+f.main[0]+"'s tree (failure): u6\n"+
+		"::error::kvm.yml never ran on "+f.main[0]+" from a push to main: a release is made from a commit main tested\n", out)
+
+	// Nothing passed, and -wait still makes the answer the commit asked about is missing.
+	f = setup(t)
+	fastPoll(t)
+	f.dispatched, f.dispatchedOn = "success", f.main[1]
+	out = stdout(t, func() {
+		err = run(t.Context(), []string{"release", "-sha", f.main[1], "-newest", "2", "-wait", "1m"})
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "the gates passed on no commit of main from "+f.main[1]+" back 2 commits: it is what the release is asked of\n"+
+		"kvm.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1m0s\n"+
+		"ci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k99\nsha="+f.main[1]+"\n", out)
 }
 
 // times is each test's time from the newest run that passed whose e2e-verify jobs logged any -
@@ -545,7 +603,7 @@ func TestAPassThatRanNoLaneAnswersWithTheRunItPointsAt(t *testing.T) {
 	var err error
 	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-ran", "e2e-verify"}) })
 	require.NoError(t, err)
-	assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k9\n", out)
+	assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k9\nsha="+f.main[1]+"\n", out)
 
 	out = stdout(t, func() { err = run(t.Context(), []string{"tree", "-sha", f.main[1], "-ran", "e2e-verify"}) })
 	require.NoError(t, err)
@@ -595,7 +653,7 @@ func TestReleaseDispatchesTheAnswerItIsMissing(t *testing.T) {
 	var err error
 	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "1m"}) })
 	require.NoError(t, err)
-	assert.Equal(t, "kvm.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1m0s\nci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k99\n", out)
+	assert.Equal(t, "kvm.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1m0s\nci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k99\nsha="+f.main[1]+"\n", out)
 }
 
 // A run that failed is not missing: it is never dispatched again, and the release is refused once
@@ -634,7 +692,7 @@ func TestReleaseWaitsForTheReRunOfARunThatFailed(t *testing.T) {
 		want  error
 		line  string
 	}{
-		"given a minute": {rerun: "1m", line: "kvm.yml passed on %s: k99\n"},
+		"given a minute": {rerun: "1m", line: "kvm.yml passed on %[1]s: k99\nsha=%[1]s\n"},
 		"given none":     {rerun: "0", want: errRefused, line: "::error::kvm.yml did not pass on %s (failure): k99\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -727,7 +785,7 @@ func TestTheAPIsBadMomentIsNotTheAnswer(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k9\n", out)
+			assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k9\nsha="+f.main[1]+"\n", out)
 		})
 	}
 }
@@ -751,7 +809,7 @@ func TestReleaseWaitsForTheRunItsDispatchStarted(t *testing.T) {
 	var err error
 	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "1m"}) })
 	require.NoError(t, err)
-	assert.Equal(t, "kvm.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1m0s\nci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k99\n", out)
+	assert.Equal(t, "kvm.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1m0s\nci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k99\nsha="+f.main[1]+"\n", out)
 }
 
 // A dispatch GitHub refuses stops the release with what it said.
@@ -792,6 +850,19 @@ func (f *fixture) kvmRuns() []ciRun {
 		f.kvm[0], f.attempts = f.attempts[0], f.attempts[1:]
 	}
 	return f.kvm
+}
+
+// kvmOn is kvm.yml's runs as the API filters them: head_sha is that commit's own runs, which is
+// how a release reads them and how -newest tells one commit of main from the next. Empty is every
+// run, as flakes asks.
+func (f *fixture) kvmOn(sha string) []ciRun {
+	var runs []ciRun
+	for _, run := range f.kvmRuns() {
+		if sha == "" || run.HeadSHA == sha {
+			runs = append(runs, run)
+		}
+	}
+	return runs
 }
 
 // dispatchAPI answers a dispatch of kvm.yml, whose run f.later holds until f.lag asks have passed,
