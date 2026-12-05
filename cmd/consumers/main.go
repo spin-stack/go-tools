@@ -260,11 +260,18 @@ const npm = "https://registry.npmjs.org/"
 // packages holds what the consumer installs to the npm packages this repository's versions.yaml
 // pinned at commit at - for brand, the faces the stylesheets of that commit name, which a
 // consumer installs and does not copy. One it lacks or has at another version is said, and so is
-// one of scopes it installs that was not pinned here.
+// one of scopes it installs that was not pinned here. With scopes, a package pinned outside them is
+// the producer's own - brand's icons for its pages - and no consumer is held to install it.
 func packages(ctx context.Context, scopes []string, c consumers.Consumer, s source, p producer, at string) ([]string, error) {
 	want, err := p.pinnedPackages(ctx, at)
 	if err != nil {
 		return nil, err
+	}
+	if len(scopes) > 0 {
+		maps.DeleteFunc(want, func(name, _ string) bool {
+			scope, _, _ := strings.Cut(name, "/")
+			return !slices.Contains(scopes, scope)
+		})
 	}
 	raw, found, err := s.read(ctx, c.Packages)
 	if err != nil {
