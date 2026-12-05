@@ -3,7 +3,8 @@
 //
 //	go tool proven tree      proven=true|false: whether the gate passed on the commit's tree
 //	go tool proven base      what a run on main is of: proven=true, or base=<commit> for the diff
-//	go tool proven release   exits 1 unless the gate passed on the tree and the push lanes on the commit
+//	go tool proven release   sha=<commit>, or exits 1: the gate passed on the tree and the push
+//	                         lanes on the commit, for -sha or for an earlier commit of main (-newest)
 //	go tool proven times     times=<lines>: each test's seconds in the last gate that passed
 //	go tool proven flakes    which failed tests are flaky (passed on the same tree) and which were red
 //	go tool proven tests     every test the runs that answer for the commit logged, as JSON
@@ -46,7 +47,8 @@ const usage = `usage: proven tree|base|release|times|flakes|tests [flags]
 
   tree     proven=true|false, whether the gate passed on the commit's tree
   base     what a run on main is of: proven=true, or base=<commit> for mutate's diff
-  release  refuse (exit 1) unless the gate passed on the tree and -also's lanes on the commit
+  release  sha=<commit>, or refuse (exit 1): the gate passed on the tree and -also's lanes on the
+           commit; -newest releases an earlier commit of main that passed rather than wait for -sha
   times    times=<lines>, each test's seconds from the last gate that passed
   flakes   every test that failed in the last -limit runs of -workflow and -also: flaky when it
            did not fail on another run of the same tree, intermittent when on and off along a
@@ -89,6 +91,7 @@ func run(ctx context.Context, argv []string) error {
 	ran := fs.String("ran", "", "tree, release, tests, base: the jobs, by the start of their name and comma-separated, a run that passed must have run to success to answer for a tree; a gate that left one out proves nothing of it, and an older run on the tree is asked")
 	out := fs.String("out", "", "tests: the file the JSON is written to; stdout when empty")
 	rerun := fs.Duration("rerun", 0, "release: how long a run waited on that failed is given to be run again - a re-run of what lost its machine - before the release is refused; 0 refuses at once") // mutate-exempt: a re-run given a nanosecond is given none: no re-run starts in it
+	newest := fs.Int("newest", 0, "release: release the newest of main's last N commits from -sha, first-parent, that the gates passed on already, dispatching nothing; 0 asks about -sha alone")
 	if err := fs.Parse(argv[1:]); err != nil {
 		return err
 	}
@@ -121,7 +124,7 @@ func run(ctx context.Context, argv []string) error {
 	case "base":
 		return base(ctx, gh, trees, *sha, *ref, *mainBranch, *workflow, ev, *limit, *depth, lanes(*ran))
 	case "release":
-		return release(ctx, gh, trees, *sha, *workflow, ev, *limit, *also, lanes(*ran), *mainBranch, *wait, *rerun)
+		return release(ctx, gh, trees, *sha, *workflow, ev, *limit, *also, lanes(*ran), *mainBranch, *wait, *rerun, *newest)
 	case "times":
 		return times(ctx, gh, *workflow, *jobs, *limit)
 	case "flakes":
@@ -326,12 +329,46 @@ func base(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, ref, m
 	return fmt.Errorf("%s has no commit before %s to be the base", mainBranch, sha)
 }
 
-// release refuses a commit the gates did not pass on, each refusal said for the workflow's log.
-// Given wait, it first makes the answers that are missing: each workflow with none on the commit
-// is dispatched on mainBranch, once, and the verdict is asked again when that run and any run of
-// also still going have finished, until wait is up. A run that failed is never dispatched again;
-// one that failed while it was waited on is given rerun to be run again, as its next attempt.
-func release(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, workflow string, events []string, limit int, also string, ran []string, mainBranch string, wait, rerun time.Duration) error {
+// release says the commit a release is made from, or refuses. Given newest, a commit of main that
+// passed already is released in place of one whose answers are still to come (passed); with none
+// of them passed, and in every case without newest, the commit asked about is (waitFor).
+func release(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, workflow string, events []string, limit int, also string, ran []string, mainBranch string, wait, rerun time.Duration, newest int) error {
+	if newest > 0 {
+		c, v, err := passed(ctx, gh, trees, sha, workflow, events, limit, also, ran, newest)
+		if err != nil {
+			return err
+		}
+		if v.OK {
+			return said(v, c.SHA)
+		}
+	}
+	return waitFor(ctx, gh, trees, sha, workflow, events, limit, also, ran, mainBranch, wait, rerun)
+}
+
+// said is the verdict, line by line, and then the release's answer: sha=<the commit released>
+// for the rest of the workflow to build, attest and tag, or errRefused.
+func said(v proven.Verdict, sha string) error {
+	for _, line := range v.Lines {
+		fmt.Println(line)
+	}
+	if !v.OK {
+		return errRefused
+	}
+	return output("sha", sha)
+}
+
+// waitFor refuses the commit asked about unless the gates passed on it, each refusal said for the
+// workflow's log. Given wait, it first makes the answers that are missing: each workflow with none
+// on the commit is dispatched on mainBranch, once, and the verdict is asked again when that run
+// and any run of also still going have finished, until wait is up. A run that failed is never
+// dispatched again; one that failed while it was waited on is given rerun to be run again, as its
+// next attempt.
+func waitFor(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, workflow string, events []string, limit int, also string, ran []string, mainBranch string, wait, rerun time.Duration) error {
+	tree, err := trees(ctx, sha)
+	if err != nil {
+		return err
+	}
+	commit := proven.Commit{SHA: sha, Tree: tree}
 	deadline := time.Now().Add(wait)
 	// Each workflow dispatched: the runs it had on the commit before, so its new one is told apart.
 	before := map[string]map[int64]bool{}
@@ -351,7 +388,11 @@ func release(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, wor
 			}
 			done[w] = d
 		}
-		v, err := verdict(ctx, gh, trees, sha, workflow, events, limit, also, ran)
+		runs, err := gh.Runs(ctx, workflow, completed, limit)
+		if err != nil {
+			return proven.Verdict{}, false, err
+		}
+		v, err := verdict(ctx, gh, trees, commit, runs, workflow, events, limit, also, ran)
 		if err != nil {
 			return proven.Verdict{}, false, err
 		}
@@ -380,13 +421,7 @@ func release(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, wor
 			waiting = time.Since(refusedSince) < rerun
 		}
 		if !waiting || !time.Now().Before(deadline) {
-			for _, line := range v.Lines {
-				fmt.Println(line)
-			}
-			if !v.OK {
-				return errRefused
-			}
-			return nil
+			return said(v, sha)
 		}
 		if err := pause(ctx); err != nil {
 			return err
@@ -434,24 +469,61 @@ func dispatchMissing(ctx context.Context, gh proven.GitHub, v proven.Verdict, be
 // few API calls.
 var poll = 30 * time.Second
 
-// verdict is the release's verdict now: the gate's answer for the tree (proof), and also's runs on
-// the commit from a push or a dispatch.
-func verdict(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, workflow string, events []string, limit int, also string, ran []string) (proven.Verdict, error) {
-	t, err := trees(ctx, sha)
+// passed is the newest of main's last n commits from sha, first-parent, whose gates passed
+// already, with its verdict; with none of them passed, OK is false and no commit is named. A
+// release is dispatched minutes after a merge, on a head no lane has started on, and then waits
+// out a whole run of every lane for what the commit behind it was told an hour ago. That commit
+// is main too, and tested, and the wait is the whole of the difference.
+//
+// Nothing is dispatched here, and the gate's runs are asked for once: a run answers by tree, so
+// one list answers for every commit of the history.
+func passed(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, workflow string, events []string, limit int, also string, ran []string, n int) (proven.Commit, proven.Verdict, error) {
+	history, err := proven.FirstParent(ctx, ".", sha, n)
 	if err != nil {
-		return proven.Verdict{}, err
+		return proven.Commit{}, proven.Verdict{}, err
 	}
 	runs, err := gh.Runs(ctx, workflow, completed, limit)
 	if err != nil {
-		return proven.Verdict{}, err
+		return proven.Commit{}, proven.Verdict{}, err
 	}
-	answer, found, left, err := proof(ctx, gh, runs, sha, t, events, trees, ran)
+	for i, c := range history {
+		v, err := verdict(ctx, gh, trees, c, runs, workflow, events, limit, also, ran)
+		if err != nil {
+			return proven.Commit{}, proven.Verdict{}, err
+		}
+		if !v.OK {
+			continue
+		}
+		var before string
+		if i > 0 {
+			before = ", " + commits(i) + " before " + sha
+		}
+		fmt.Printf("%s is what is released: the gates passed on it%s\n", c.SHA, before)
+		return c, v, nil
+	}
+	fmt.Printf("the gates passed on no commit of main from %s back %s: it is what the release is asked of\n", sha, commits(len(history)))
+	return proven.Commit{}, proven.Verdict{}, nil
+}
+
+// commits is how many, for a line a person reads: one commit, or 7 commits.
+func commits(n int) string {
+	if n == 1 {
+		return "one commit"
+	}
+	return fmt.Sprintf("%d commits", n)
+}
+
+// verdict is the release's verdict for one commit now: the gate's answer for its tree (proof, over
+// the gate's completed runs, which the caller asks for), and also's runs on the commit itself from
+// a push or a dispatch.
+func verdict(ctx context.Context, gh proven.GitHub, trees proven.Trees, c proven.Commit, runs []proven.Run, workflow string, events []string, limit int, also string, ran []string) (proven.Verdict, error) {
+	answer, found, left, err := proof(ctx, gh, runs, c.SHA, c.Tree, events, trees, ran)
 	if err != nil {
 		return proven.Verdict{}, err
 	}
 	var alsoRuns []proven.Run
 	if also != "" {
-		all, err := gh.Runs(ctx, also, onCommit(sha), limit)
+		all, err := gh.Runs(ctx, also, onCommit(c.SHA), limit)
 		if err != nil {
 			return proven.Verdict{}, err
 		}
@@ -461,7 +533,7 @@ func verdict(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, wor
 			}
 		}
 	}
-	return proven.Judge(sha, workflow, answer, found, left, also, alsoRuns), nil
+	return proven.Judge(c.SHA, workflow, answer, found, left, also, alsoRuns), nil
 }
 
 // onCommit is the runs query for the commit's own runs.
