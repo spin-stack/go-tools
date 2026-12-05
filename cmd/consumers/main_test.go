@@ -217,6 +217,20 @@ func TestPackagesAreHeldToThePinnedCommitNotToMain(t *testing.T) {
 	}
 }
 
+// A package the producer pins outside the scopes is its own, as brand's icons for its pages are:
+// a consumer that installs the faces and not it is on brand's packages.
+func TestAPackagePinnedOutsideTheScopesIsNotAskedOfAConsumer(t *testing.T) {
+	b := newRepo(t)
+	head := b.commit(map[string]string{"versions.yaml": faces + "- name: lucide-static\n  kind: download\n  source: https://registry.npmjs.org/lucide-static/-/lucide-static-{version}.tgz\n  version: 1.87.0\n"})
+	c := newRepo(t)
+	c.commit(map[string]string{"versions.yaml": pin(head, "main", "branch"), "package.json": brandsFaces})
+	row := consumers.Consumer{Repo: "example/c", Pin: "versions.yaml", Packages: "package.json"}
+	got := strings.Join(report(t.Context(), consumers.Table{Scopes: []string{"@fontsource"}}, row, checkout{c.dir, "HEAD"}, producer{"brand", b.dir, "main"}), "\n")
+	if want := "\npackages brand's at " + head[:12] + ": @fontsource/inter, @fontsource/jetbrains-mono"; !strings.HasSuffix(got, want) {
+		t.Errorf("got:\n%s\nwant it to end:%s", got, want)
+	}
+}
+
 // What cannot be read as what it should be is said in the consumer's own section, and what was
 // read before it is kept.
 func TestWhatCannotBeReadIsSaidAndTheRestKept(t *testing.T) {
