@@ -49,7 +49,9 @@ On Windows, `task` runs Task as a process of its own, since Windows replaces no 
 another, and exits as Task did. The commands it puts on Task's `PATH` are `.exe` files of the
 release, and a Taskfile names them as it does elsewhere: `mutate`, not `mutate.exe`.
 
-No repository bumps the tools: a release of go-tools is in every repository's next run. What a
+No repository bumps the tools: a release of go-tools is in every repository's next run, so a
+release that adds a finding fails every repository that has one at once, and lands only after each
+could answer it. What a
 repository imports of go-tools as a library - `versions`, `provenance` - is `go.mod`'s. Each
 release is also tagged `v0.<YYYYMMDD>.<N>`, a module version, so Dependabot's `gomod` updates
 move it as any dependency, in the week's group.
