@@ -7,6 +7,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/spin-stack/go-tools/internal/shell"
+	common "github.com/spin-stack/go-tools/internal/tasks"
 )
 
 // A definition is one task as a repository's Taskfiles write it: where, under which name Task
@@ -59,9 +60,9 @@ type ownVar struct {
 // roots are the names Task finds a directory's Taskfile by, in its order.
 var roots = []string{"Taskfile.yml", "Taskfile.yaml", "Taskfile.dist.yml", "Taskfile.dist.yaml"}
 
-// readTaskfiles is the repository's tasks, with common the taskfile an include names to have
+// readTaskfiles is the repository's tasks, with want the taskfile an include names to have
 // go-tools' common tasks.
-func readTaskfiles(root string, listed map[string]bool, common string) (*taskfiles, error) {
+func readTaskfiles(root string, listed map[string]bool, want string) (*taskfiles, error) {
 	t := &taskfiles{Tasks: map[string]*definition{}}
 	for _, r := range roots {
 		if listed[r] {
@@ -72,13 +73,13 @@ func readTaskfiles(root string, listed map[string]bool, common string) (*taskfil
 	if t.Root == "" {
 		return t, nil
 	}
-	return t, t.read(root, listed, common, t.Root, "", "", map[string]bool{})
+	return t, t.read(root, listed, want, t.Root, "", "", map[string]bool{})
 }
 
 // read adds the tasks of the Taskfile at rel, each named prefix and its own name, and of the
 // files it includes. including is the files whose includes led here: a file that includes one of
 // them is a cycle, which Task refuses, and is not followed - its prefix would grow without end.
-func (t *taskfiles) read(root string, listed map[string]bool, common, rel, prefix, via string, including map[string]bool) error {
+func (t *taskfiles) read(root string, listed map[string]bool, want, rel, prefix, via string, including map[string]bool) error {
 	if including[rel] {
 		return nil
 	}
@@ -114,7 +115,7 @@ func (t *taskfiles) read(root string, listed map[string]bool, common, rel, prefi
 		if !flat {
 			under += ns.Value + ":"
 		}
-		if names, fallback := namesCommon(file.Value, common); names {
+		if names, fallback := common.Names(file.Value, want); names {
 			if t.Common == nil {
 				optional := field(v, "optional")
 				t.Common = &include{File: rel, Line: ns.Line, Namespace: under, Excludes: field(v, "excludes") != nil,
@@ -132,7 +133,7 @@ func (t *taskfiles) read(root string, listed map[string]bool, common, rel, prefi
 		if !listed[p] {
 			continue
 		}
-		if err := t.read(root, listed, common, p, under, ns.Value, including); err != nil {
+		if err := t.read(root, listed, want, p, under, ns.Value, including); err != nil {
 			return err
 		}
 	}

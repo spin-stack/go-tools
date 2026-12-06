@@ -265,7 +265,7 @@ GitHub Actions pinned by commit (Dependabot moves those, as `go.sum` is Go's). A
 when some file runs `versions args|env|version|ref <name>...` or `{{.VERSIONS}} ...`, a test
 included; `Gate.Reads` changes what counts. Two reads are in no file of the repository, and the
 gate counts them from what it knows of go-tools: `task`, which go-tools' `task` reads when a
-workflow or composite action under `.github` uses `spin-stack/go-tools`, and what the common tasks read when a Taskfile includes `{{.GO_TOOLS_TASKS}}` - found
+workflow or composite action under `.github` uses `spin-stack/go-tools`, and what the common tasks read when a Taskfile includes `{{.GO_TOOLS_TASKS}}`, with or without the [fallback](../tasks/#the-fallback-and-why-every-include-has-one) - found
 in those tasks' own file, at the go-tools version `go.mod` requires. The include has to be one, in
 single quotes or double: a comment that names the variable reads nothing.
 
