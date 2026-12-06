@@ -507,10 +507,25 @@ func TestWithAFallbackTasksOwnBinaryRunsTheRepositorysOwnTasks(t *testing.T) {
 // documents the line: the variable, the path, and optional so Task skips a path the repository has
 // not got.
 func falling(taskfile string) string {
-	out := strings.Replace(taskfile, "taskfile: '{{.GO_TOOLS_TASKS}}'",
-		"taskfile: '{{.GO_TOOLS_TASKS | default `"+Fallback+"`}}'\n    optional: true", 1)
+	out := strings.Replace(taskfile, "taskfile: '"+Include+"'", "taskfile: '"+Line+"'\n    optional: true", 1)
 	if out == taskfile {
 		panic("the include was not replaced")
 	}
 	return out
+}
+
+// The line go-tools documents is one Names reads as this include, with Fallback as its fallback. It
+// is prose in three pages and the advice taskgate prints, so a line that is not a template
+// expression - the pipe outside the braces, say - would be copied into fifteen repositories before
+// anybody saw that the fallback never fires.
+func TestTheDocumentedLineIsOneNamesReads(t *testing.T) {
+	names, fallback := Names(Line, Include)
+	if !names || fallback != Fallback {
+		t.Errorf("Names(%q, %q) = %t, %q; want true, %q", Line, Include, names, fallback, Fallback)
+	}
+	// And the whole of it is the expression: Task renders it, so a trailing word outside the braces
+	// would be part of the path it looks for.
+	if !strings.HasSuffix(Line, "}}") || strings.Count(Line, "{{") != 1 {
+		t.Errorf("%q is not one template expression", Line)
+	}
 }

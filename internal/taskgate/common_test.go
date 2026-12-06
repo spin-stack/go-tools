@@ -129,7 +129,7 @@ func TestOnlyARepositoryThatRunsGoToolsTaskOrPinsIsAsked(t *testing.T) {
 	got, _ = common(t, with(map[string]string{"Taskfile.yml": "", "versions.yaml": "[]\n"}))
 	assert.Equal(t, []string{"common:include"}, slices.Sorted(maps.Keys(got)))
 	assert.Equal(t, "Taskfile.yml: its workflows use spin-stack/go-tools, and this Taskfile does not include go-tools' common tasks. "+
-		"Add to its includes `common: {taskfile: \"{{.GO_TOOLS_TASKS}} | default `.go-tools/tasks.yml`\", optional: true, flatten: true, "+
+		"Add to its includes `common: {taskfile: \"{{.GO_TOOLS_TASKS | default `.go-tools/tasks.yml`}}\", optional: true, flatten: true, "+
 		"vars: {RELEASE: {map: {none: <why it does not release>}}}}`, with RELEASE as the repository is released, and delete or rename its own tasks of "+
 		"those names. The fallback and `optional: true` are what let Task's own binary, which sets no GO_TOOLS_TASKS, read the Taskfile at all", got["common:include"])
 }
