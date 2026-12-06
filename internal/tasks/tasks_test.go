@@ -452,3 +452,65 @@ func TestReleaseModuleTagsTheCommitOnceWhateverGitHubAnswered(t *testing.T) {
 		})
 	}
 }
+
+// withoutTasks is the repository as Task's own binary reads it: no GO_TOOLS_TASKS, the variable only
+// go-tools' task sets. The Task is the same binary either way - go-tools' task execs it - so this is
+// the whole difference between the two.
+func (r fixture) withoutTasks() fixture {
+	out := r
+	out.env = slices.DeleteFunc(slices.Clone(r.env), func(kv string) bool { return strings.HasPrefix(kv, "GO_TOOLS_TASKS=") })
+	return out
+}
+
+// A repository whose include names only the variable is one Task's own binary cannot read at all:
+// the empty taskfile is the including directory, so the root includes itself. Every command, `--list`
+// among them, is "include cycle detected" - and a person without go-tools' task has no Taskfile.
+func TestWithoutAFallbackTasksOwnBinaryCannotReadTheTaskfile(t *testing.T) {
+	r := newRepository(t, map[string]string{"Taskfile.yml": including("", "tasks:\n  build:\n    desc: What this repository builds.\n    cmds: [go build ./...]\n"), "versions.yaml": ""})
+	out, ok, _ := r.withoutTasks().task("", "--list")
+	if ok || !strings.Contains(out, "include cycle detected") {
+		t.Errorf("task --list passed=%t, want the cycle this fallback is for:\n%s", ok, out)
+	}
+}
+
+// With the fallback the repository has not got, and the include optional, Task's own binary skips the
+// include and runs the repository's own tasks; the five it does not have say they do not exist. The
+// same Taskfile under go-tools' task has them, which TestARepositoryThatIncludesTheTasksHasThem holds.
+func TestWithAFallbackTasksOwnBinaryRunsTheRepositorysOwnTasks(t *testing.T) {
+	r := newRepository(t, map[string]string{"Taskfile.yml": withFallback(including("", "tasks:\n  build:\n    desc: What this repository builds.\n    cmds: [go build ./...]\n")), "versions.yaml": ""})
+	own := r.withoutTasks()
+
+	out, ok, _ := own.task("", "--list")
+	if !ok || !strings.Contains(out, "build") {
+		t.Errorf("task --list passed=%t, want the repository's own tasks:\n%s", ok, out)
+	}
+	if out, ok, ran := own.task("", "build"); !ok || !slices.Equal(ran, []string{"go build ./..."}) {
+		t.Errorf("task build passed=%t and ran %v\n%s", ok, ran, out)
+	}
+	for _, name := range []string{"versions", "bump", "release", "lint:workflows", "consumers"} {
+		if out, ok, _ := own.task("", name); ok || !strings.Contains(out, `Task "`+name+`" does not exist`) {
+			t.Errorf("task %s passed=%t, want it said not to exist:\n%s", name, ok, out)
+		}
+	}
+
+	// And the fallback is a file the repository may commit, to say which binary carries those five.
+	r = newRepository(t, map[string]string{
+		"Taskfile.yml": withFallback(including("", "tasks:\n  build:\n    desc: What this repository builds.\n    cmds: [go build ./...]\n")),
+		Fallback:       "version: '3'\ntasks:\n  versions:\n    silent: true\n    cmds:\n      - echo \"the task that carries versions is go-tools\" >&2; exit 1\n",
+	})
+	if out, ok, _ := r.withoutTasks().task("", "versions"); ok || !strings.Contains(out, "the task that carries versions is go-tools") {
+		t.Errorf("task versions passed=%t, want the stand-in's line:\n%s", ok, out)
+	}
+}
+
+// withFallback is a repository's include with the taskfile Task's own binary falls back to, as
+// go-tools documents the line: the variable, the path, and optional so Task skips a path the
+// repository has not got.
+func withFallback(taskfile string) string {
+	out := strings.Replace(taskfile, "taskfile: '{{.GO_TOOLS_TASKS}}'",
+		"taskfile: '{{.GO_TOOLS_TASKS | default `"+Fallback+"`}}'\n    optional: true", 1)
+	if out == taskfile {
+		panic("the include was not replaced")
+	}
+	return out
+}

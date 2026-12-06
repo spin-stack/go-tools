@@ -60,7 +60,7 @@ move it as any dependency, in the week's group.
 
 ```yaml title="Taskfile.yml"
 includes:
-  common: {taskfile: '{{.GO_TOOLS_TASKS}}', flatten: true}
+  common: {taskfile: '{{.GO_TOOLS_TASKS | default `.go-tools/tasks.yml`}}', optional: true, flatten: true}
 ```
 
 gives the repository `versions`, `bump`, `release`, `lint:workflows` and `consumers` as every

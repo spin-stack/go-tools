@@ -17,7 +17,8 @@ they call.
 ```yaml title="Taskfile.yml"
 includes:
   common:
-    taskfile: '{{.GO_TOOLS_TASKS}}'
+    taskfile: '{{.GO_TOOLS_TASKS | default `.go-tools/tasks.yml`}}'
+    optional: true
     flatten: true
 ```
 
@@ -27,13 +28,31 @@ not `common:versions` - and makes a second definition an error: a repository tha
 so a name has one meaning everywhere. Nothing is fetched when a task runs: the file is in the
 cache `task` already keeps, at the release its commands are from.
 
-It needs `task`. A Task run directly has no `GO_TOOLS_TASKS`, and says `include cycle
-detected`, since an empty path is the Taskfile itself.
+### The fallback, and why every include has one
+
+The last two lines are for the Task that is not `task`. `GO_TOOLS_TASKS` is set by go-tools'
+`task` and by nothing else, and an include whose taskfile is the empty string names the
+*including directory*: with the variable alone, the root Taskfile included itself, and a plain
+`task` - Task's own binary, from Homebrew, a distribution, or `go build` of the version a go.mod
+pins - answered every command with `include cycle detected`. Not the five tasks refusing:
+`task --list`, `task build`, `task test`, all of it, in fifteen repositories.
+
+With the fallback the same binary reads the Taskfile and runs every task of the repository's own.
+`optional: true` is what lets it: the path need not exist, and Task skips an optional include it
+cannot find, so `task versions` says `Task "versions" does not exist` and nothing else is
+affected. A repository may instead commit `.go-tools/tasks.yml`, with one task per common name
+saying which binary carries them and how to install it - worth it where people run `task` by
+hand, and a file to keep in step with this one otherwise.
+
+`taskgate -common` accepts the include with the fallback or without it, and fails a repository
+whose fallback is a path the tree has not got on an include that is not `optional: true`: Task's
+own binary then stops at `No Taskfile found`, which is the cycle under another name.
 
 The quotes are YAML's and either kind will do: `"{{.GO_TOOLS_TASKS}}"` is the same include to
 Task and to the [versions gate](../versions/#the-gate), which reads the value and not how it is
 written. A repository that formats its YAML with Biome writes double quotes: the blog and
-website each failed their own lint on the single-quoted line.
+website each failed their own lint on the single-quoted line. The path inside is the Go
+template's own string, in backticks for that reason: it needs no escaping under either.
 
 ### A task of the repository's with one of these names
 
@@ -181,7 +200,8 @@ the task refuses everywhere it is not told that it is the one that releases.
 ```yaml title="Taskfile.yml"
 includes:
   common:
-    taskfile: '{{.GO_TOOLS_TASKS}}'
+    taskfile: '{{.GO_TOOLS_TASKS | default `.go-tools/tasks.yml`}}'
+    optional: true
     flatten: true
     vars:
       RELEASE:
@@ -289,7 +309,9 @@ apply there. The ones that do not apply refuse, before running anything:
 | it says | what happened | what to do |
 |---|---|---|
 | `versions: task pins no file for <os>/<arch>`, from `task` | the repository's `versions.yaml` has a `task` entry, and its `pins` do not list this platform | delete the entry: go-tools' Task runs, pinned for every platform a release is built for |
-| `include cycle detected between <Taskfile> <--> <Taskfile>` (exit 110), for every task | `GO_TOOLS_TASKS` is empty: another Task was run, the runner's or one installed on its own | run go-tools' `task`: `go install github.com/spin-stack/go-tools/cmd/task@latest`, or `uses: spin-stack/go-tools` before the step |
+| `include cycle detected between <Taskfile> <--> <Taskfile>` (exit 110), for every task | `GO_TOOLS_TASKS` is empty - another Task was run, the runner's or one installed on its own - and the include names no [fallback](#the-fallback-and-why-every-include-has-one) | add the fallback and `optional: true` to the include; to run the common tasks, run go-tools' `task`: `go install github.com/spin-stack/go-tools/cmd/task@latest`, or `uses: spin-stack/go-tools` before the step |
+| `No Taskfile found at ".../.go-tools/tasks.yml"` (exit 100), for every task | the include names a fallback the repository has not got, and is not `optional: true` | write `optional: true` on the include, or commit the file |
+| `Task "versions" does not exist` (exit 200), for a common task only | the fallback was skipped: this is Task's own binary, which carries none of them | run go-tools' `task`, as above |
 | `Found multiple tasks (versions) included by "common"` (exit 203), for every task | the repository's Taskfile defines a common task itself | delete the repository's own: the name has one meaning |
 | `No Taskfile found at ".../tasks.yml"` (exit 100), for every task, after a line from `task` that starts `the go-tools release this machine has ... has no tasks.yml` | the release in the cache is from before the tasks shipped, and no newer one could be had: GitHub could not be reached, or `task` was built from a commit that is no release's and the cache named the latest less than ten minutes ago | run it again when `https://github.com/spin-stack/go-tools/releases/latest` can be reached, or ten minutes later |
 | `toolcache: v<YYYYMMDD>.<NN>, the release this command is of, is not visible yet: https://github.com/spin-stack/go-tools/releases/latest still answers ...`, for every task | in the first minute or two after a go-tools release, GitHub answers some requests with the release before. A `task` installed with `go install` at that release asks three more times, 2, 4 and 8 seconds apart, and then runs nothing, since what it would run is from before the release it was compiled from | run it again a minute later |

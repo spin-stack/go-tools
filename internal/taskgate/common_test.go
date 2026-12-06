@@ -129,8 +129,9 @@ func TestOnlyARepositoryThatRunsGoToolsTaskOrPinsIsAsked(t *testing.T) {
 	got, _ = common(t, with(map[string]string{"Taskfile.yml": "", "versions.yaml": "[]\n"}))
 	assert.Equal(t, []string{"common:include"}, slices.Sorted(maps.Keys(got)))
 	assert.Equal(t, "Taskfile.yml: its workflows use spin-stack/go-tools, and this Taskfile does not include go-tools' common tasks. "+
-		"Add to its includes `common: {taskfile: \"{{.GO_TOOLS_TASKS}}\", flatten: true, vars: {RELEASE: {map: {none: <why it does not release>}}}}`, "+
-		"with RELEASE as the repository is released, and delete or rename its own tasks of those names", got["common:include"])
+		"Add to its includes `common: {taskfile: \"{{.GO_TOOLS_TASKS}} | default `.go-tools/tasks.yml`\", optional: true, flatten: true, "+
+		"vars: {RELEASE: {map: {none: <why it does not release>}}}}`, with RELEASE as the repository is released, and delete or rename its own tasks of "+
+		"those names. The fallback and `optional: true` are what let Task's own binary, which sets no GO_TOOLS_TASKS, read the Taskfile at all", got["common:include"])
 }
 
 // The include is the root Taskfile's, flattened, and whole: the names are `versions` and not
@@ -270,7 +271,8 @@ jobs:
 	}, slices.Sorted(maps.Keys(got)))
 	assert.Equal(t, ".github/workflows/ci.yml:24: step \"Bare\" runs `task test` with nothing before it that installs go-tools' task: "+
 		"add a step before it that uses spin-stack/go-tools (`uses: spin-stack/go-tools@<commit>`), which puts go-tools' task on PATH. "+
-		"A bare `task` is whatever Task the runner has, with no GO_TOOLS_TASKS, and stops at `include cycle detected`", got["common:.github/workflows/ci.yml/other/Bare/task"])
+		"A bare `task` is whatever Task the runner has, with no GO_TOOLS_TASKS, so it has none of the common tasks - and with no "+
+		"fallback on the include it stops at `include cycle detected` before it runs anything at all", got["common:.github/workflows/ci.yml/other/Bare/task"])
 	assert.Equal(t, ".github/workflows/ci.yml:11: step \"Old\" runs `go tool task test -v`, the Task a go.mod takes: write `task test -v` after a step that uses spin-stack/go-tools",
 		got["common:.github/workflows/ci.yml/direct/Old/go-tool"])
 	assert.Contains(t, got["common:.github/workflows/ci.yml/direct/#2/setup-task"], ".github/workflows/ci.yml:7: step \"#2\" installs Task with go-task/setup-task")
@@ -509,4 +511,65 @@ func TestReleasesKeysAreTheTasksEachWithAValue(t *testing.T) {
 		require.Contains(t, got, key, m)
 		assert.Contains(t, got[key], says, m)
 	}
+}
+
+// The include may name a taskfile to fall back to when GO_TOOLS_TASKS is empty, which is what Task's
+// own binary leaves it: without one the empty path is the including directory's own Taskfile, the
+// root includes itself, and Task's own binary answers "include cycle detected" to every command.
+// That form is the common include, in either quoting the Go template takes.
+func TestTheIncludeMayNameATaskfileToFallBackTo(t *testing.T) {
+	for name, taskfile := range map[string]string{
+		"a path in double quotes": `"{{.GO_TOOLS_TASKS | default \".go-tools/tasks.yml\"}}"`,
+		"a path in backticks":     "\"{{.GO_TOOLS_TASKS | default `.go-tools/tasks.yml`}}\"",
+		"a path and no spaces":    `'{{.GO_TOOLS_TASKS|default".go-tools/tasks.yml"}}'`,
+		"another path":            `'{{.GO_TOOLS_TASKS | default "taskfiles/go-tools.yml"}}'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			// optional: true, since none of these repositories has the file: a fallback the tree
+			// has not, on an include that is not optional, is its own finding below.
+			files := with(map[string]string{"Taskfile.yml": strings.Replace(held()["Taskfile.yml"],
+				`    taskfile: "{{.GO_TOOLS_TASKS}}"`+"\n", "    taskfile: "+taskfile+"\n    optional: true\n", 1)})
+			require.NotEqual(t, held()["Taskfile.yml"], files["Taskfile.yml"], "the include was not replaced")
+			got, said := common(t, files)
+			assert.Empty(t, got)
+			assert.Equal(t, "the common tasks: included once and flattened, none of their names the repository's own, RELEASE says none, and lint:workflows is in what a workflow runs", said)
+		})
+	}
+}
+
+// A fallback the repository does not have, on an include that is not optional, is Task's own binary
+// stopping at "No Taskfile found" for every command - the include cycle under another name. The
+// repository commits the file, as the stand-in whose tasks say which binary carries them, or the
+// include says optional: true and Task skips it.
+func TestAFallbackIsAFileOfTheRepositoryOrTheIncludeIsOptional(t *testing.T) {
+	taskfile := func(rest string) string {
+		return strings.Replace(held()["Taskfile.yml"], `    taskfile: "{{.GO_TOOLS_TASKS}}"`+"\n",
+			`    taskfile: '{{.GO_TOOLS_TASKS | default ".go-tools/tasks.yml"}}'`+"\n"+rest, 1)
+	}
+	standIn := "version: '3'\ntasks:\n  versions:\n    cmds: ['echo go-tools has it >&2; exit 1']\n"
+
+	got, _ := common(t, with(map[string]string{"Taskfile.yml": taskfile("")}))
+	assert.Equal(t, []string{"common:fallback"}, slices.Sorted(maps.Keys(got)))
+	assert.Contains(t, got["common:fallback"], "falls back to .go-tools/tasks.yml for an empty GO_TOOLS_TASKS, which this repository does not have")
+
+	for name, files := range map[string]map[string]string{
+		"the file is there":       with(map[string]string{"Taskfile.yml": taskfile(""), ".go-tools/tasks.yml": standIn}),
+		"the include is optional": with(map[string]string{"Taskfile.yml": taskfile("    optional: true\n")}),
+		"both":                    with(map[string]string{"Taskfile.yml": taskfile("    optional: true\n"), ".go-tools/tasks.yml": standIn}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, _ := common(t, files)
+			assert.Empty(t, got)
+		})
+	}
+}
+
+// go-tools' own include names the tree's file, and the fallback form is read only for the variable:
+// a repository that includes a file of its own names that file, and nothing else is that include.
+func TestOnlyTheVariablesIncludeTakesAFallback(t *testing.T) {
+	files := with(map[string]string{"Taskfile.yml": strings.Replace(held()["Taskfile.yml"],
+		`    taskfile: "{{.GO_TOOLS_TASKS}}"`, `    taskfile: 'internal/tasks/tasks.yml | default ".go-tools/tasks.yml"'`, 1)})
+	files["internal/tasks/tasks.yml"] = "version: '3'\n"
+	got, _ := common(t, files)
+	assert.Equal(t, []string{"common:include"}, slices.Sorted(maps.Keys(got)))
 }
