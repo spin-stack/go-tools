@@ -29,6 +29,12 @@ const Include = "{{.GO_TOOLS_TASKS}}"
 // a repository whose tree has it put it there.
 const Fallback = ".go-tools/tasks.yml"
 
+// Line is the include's taskfile as go-tools documents it: the variable, and the taskfile to fall
+// back to where it is empty. The pipe is inside the braces - it is one template expression, not the
+// variable followed by text - and the path is in backticks, which need no escape in either kind of
+// YAML quotes. TestTheDocumentedLineIsOneNamesReads holds it to what Names reads.
+const Line = "{{.GO_TOOLS_TASKS | default `" + Fallback + "`}}"
+
 // withFallback is an include's taskfile that names GO_TOOLS_TASKS with a Fallback, whitespace taken
 // out as Names compares it. The quoting is the Go template's, so " or `: YAML's own quotes are
 // either kind, and a repository that formats its YAML with Biome writes the outer ones double, so a

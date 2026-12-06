@@ -106,7 +106,7 @@ func Common(ctx context.Context, root, included string) ([]Finding, string, erro
 	if t.Common == nil {
 		file := cmp.Or(t.Root, roots[0])
 		out = append(out, Uncommon{"include", file, asked(tool, installed) + ", and this Taskfile does not include go-tools' common tasks. " +
-			"Add to its includes `common: {taskfile: \"" + CommonInclude + " | default `" + CommonFallback + "`\", optional: true, flatten: true, " +
+			"Add to its includes `common: {taskfile: \"" + common.Line + "\", optional: true, flatten: true, " +
 			"vars: {RELEASE: {map: {none: <why it does not release>}}}}`, with RELEASE as the repository is released, and delete or rename its own tasks of " +
 			"those names. The fallback and `optional: true` are what let Task's own binary, which sets no GO_TOOLS_TASKS, read the Taskfile at all"})
 	} else {
