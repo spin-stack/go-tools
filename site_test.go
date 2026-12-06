@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/spin-stack/go-tools/internal/tasks"
 )
 
 const docs = "site/src/content/docs"
@@ -119,4 +121,37 @@ func flagsOf(t *testing.T, dir string) []string {
 func isFlagSet(x ast.Expr) bool {
 	id, ok := x.(*ast.Ident)
 	return ok && (id.Name == "flag" || id.Name == "fs")
+}
+
+// The include a reader copies is the line the gates read. Three pages show it, and a snippet that
+// drifted from tasks.Line would be copied into every repository with a fallback that never fires:
+// the pipe outside the braces is the variable followed by text, which Task looks for as a path
+// (internal/tasks' TestTheDocumentedLineIsOneNamesReads).
+func TestEveryPageShowsTheIncludeLineTheGatesRead(t *testing.T) {
+	pages, err := filepath.Glob(filepath.Join(docs, "*.md*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := 0
+	for _, page := range pages {
+		body, err := os.ReadFile(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n, line := range strings.Split(string(body), "\n") {
+			// A page names the variable in prose too, and without a fallback that is still the
+			// include. Only a line that offers one is held to offering this one.
+			if !strings.Contains(line, "GO_TOOLS_TASKS") || !strings.Contains(line, "default") {
+				continue
+			}
+			if !strings.Contains(line, tasks.Line) {
+				t.Errorf("%s:%d shows an include with a fallback that is not the documented line (%s):\n%s", page, n+1, tasks.Line, line)
+				continue
+			}
+			shown++
+		}
+	}
+	if shown == 0 {
+		t.Errorf("no page under %s shows the include line a repository writes (%s)", docs, tasks.Line)
+	}
 }
