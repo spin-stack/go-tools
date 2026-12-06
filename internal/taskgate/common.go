@@ -19,37 +19,14 @@ import (
 )
 
 // CommonInclude is the taskfile a repository's include names to have go-tools' common tasks: the
-// variable go-tools' task names the release's tasks.yml in.
-const CommonInclude = "{{.GO_TOOLS_TASKS}}"
-
-// CommonFallback is the taskfile the include names for an empty GO_TOOLS_TASKS, the path go-tools
-// documents: internal/tasks says what it is for, beside the file it stands in for.
-const CommonFallback = common.Fallback
-
-// withFallback is an include's taskfile that names GO_TOOLS_TASKS with a fallback, whitespace taken
-// out as namesCommon compares it. The quoting is the Go template's, so " or `: YAML's own quotes are
-// either kind, and a repository that formats its YAML with Biome writes the outer ones double, so a
-// path in backticks is the one spelling that needs no escape either way.
-var withFallback = regexp.MustCompile(`^\{\{\.GO_TOOLS_TASKS\|default(?:"([^"]+)"|` + "`([^`]+)`" + `)\}\}$`)
-
-// namesCommon is whether an include's taskfile names go-tools' common tasks, and the taskfile it
-// falls back to for an empty GO_TOOLS_TASKS ("" when it names none). want is what the include is
-// compared with - CommonInclude, and in go-tools itself the tree's own file - and the fallback form
-// is read only for the variable: a repository that includes a file of its own names that file.
-func namesCommon(value, want string) (names bool, fallback string) {
-	value = strings.Join(strings.Fields(value), "")
-	if value == want {
-		return true, ""
-	}
-	if want != CommonInclude {
-		return false, ""
-	}
-	m := withFallback.FindStringSubmatch(value)
-	if m == nil {
-		return false, ""
-	}
-	return true, cmp.Or(m[1], m[2])
-}
+// variable go-tools' task names the release's tasks.yml in. CommonFallback is the taskfile that
+// include names for an empty variable, which is what Task's own binary leaves it. internal/tasks
+// says what each is for, beside the file they name, and reads the line for this gate and for the
+// versions gate alike.
+const (
+	CommonInclude  = common.Include
+	CommonFallback = common.Fallback
+)
 
 const (
 	// taskCommand is go-tools' task command, which no go.mod takes: a go.mod that did was a pull

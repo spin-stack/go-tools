@@ -148,10 +148,6 @@ func taskCommand(files map[string]string, used map[string]bool) {
 	}
 }
 
-// tasksInclude is what a Taskfile includes to have go-tools' common tasks: the variable
-// go-tools' task names the release's tasks.yml in.
-const tasksInclude = "{{.GO_TOOLS_TASKS}}"
-
 // commonTasks is what a repository whose Taskfile includes go-tools' common tasks owes
 // versions.yaml: every entry one of those tasks reads. The reads are in common, the tasks' file,
 // which is in a release and in no file of the repository, so each entry is marked used here; and a
@@ -175,9 +171,10 @@ func commonTasks(v *versions.Versions, files map[string]string, common []byte, u
 	return errs
 }
 
-// includer is the file of the repository that includes go-tools' common tasks, "" when none
-// does: a Taskfile with tasksInclude as the taskfile of one of its includes. A file that only
-// mentions the variable - a comment, a page that shows the include - includes nothing.
+// includer is the file of the repository that includes go-tools' common tasks, "" when none does:
+// a Taskfile one of whose includes names them, by tasks.Names - the variable, with or without the
+// taskfile it falls back to under Task's own binary. A file that only mentions the variable - a
+// comment, a page that shows the include - includes nothing.
 func includer(files map[string]string) string {
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
 		// Only a file that spells the variable is parsed: the gate reads every file of a repository.
@@ -195,7 +192,7 @@ func includer(files map[string]string) string {
 				Taskfile string `yaml:"taskfile"`
 			}
 			_, _ = include.Decode(&short), include.Decode(&long)
-			if strings.Join(strings.Fields(short+long.Taskfile), "") == tasksInclude {
+			if names, _ := tasks.Names(short+long.Taskfile, tasks.Include); names {
 				return rel
 			}
 		}

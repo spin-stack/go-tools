@@ -214,6 +214,13 @@ func TestARepositoryThatIncludesTheCommonTasksOwesWhatTheyRead(t *testing.T) {
 		{name: "the include, and the entry its tasks read",
 			taskfile: "includes:\n  common:\n    taskfile: '{{.GO_TOOLS_TASKS}}'\n    flatten: true\n", file: actionlint},
 		{name: "the include as a path alone", taskfile: "includes:\n  common: '{{.GO_TOOLS_TASKS}}'\n", file: actionlint},
+		// The include Task's own binary can read: the variable, and the taskfile it falls back to
+		// where that is empty. This gate counts what the common tasks read, so an include it stopped
+		// recognising would fail the repository for an entry nothing reads.
+		{name: "the include with a fallback", file: actionlint,
+			taskfile: "includes:\n  common:\n    taskfile: '{{.GO_TOOLS_TASKS | default `.go-tools/tasks.yml`}}'\n    optional: true\n    flatten: true\n"},
+		{name: "the include with a fallback in double quotes", file: actionlint,
+			taskfile: "includes:\n  common: {taskfile: '{{.GO_TOOLS_TASKS | default \".go-tools/tasks.yml\"}}', optional: true}\n"},
 		{name: "the include with the template spaced", taskfile: "includes:\n  common: {taskfile: '{{ .GO_TOOLS_TASKS }}', flatten: true}\n", file: actionlint},
 		{name: "the include after another", taskfile: "includes:\n  build: taskfiles/build.yml\n  common: {taskfile: '{{.GO_TOOLS_TASKS}}'}\n", file: actionlint},
 		{name: "the include in a Taskfile the root one includes", taskfile: "includes:\n  lint: taskfiles/lint.yml\n", file: actionlint,
