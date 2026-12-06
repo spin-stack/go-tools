@@ -29,6 +29,8 @@ type include struct {
 	Namespace string // the names' prefix: "" when the root includes it with flatten, as it must
 	Excludes  bool
 	Release   *yaml.Node // the include's RELEASE var, nil when it states none
+	Fallback  string     // the taskfile named for an empty GO_TOOLS_TASKS, "" when the include names none
+	Optional  bool       // whether the include is `optional: true`, which skips a fallback the tree has not
 }
 
 // taskfiles is a repository's tasks read from its files: the root Taskfile and every file it
@@ -112,9 +114,11 @@ func (t *taskfiles) read(root string, listed map[string]bool, common, rel, prefi
 		if !flat {
 			under += ns.Value + ":"
 		}
-		if strings.Join(strings.Fields(file.Value), "") == common {
+		if names, fallback := namesCommon(file.Value, common); names {
 			if t.Common == nil {
-				t.Common = &include{File: rel, Line: ns.Line, Namespace: under, Excludes: field(v, "excludes") != nil}
+				optional := field(v, "optional")
+				t.Common = &include{File: rel, Line: ns.Line, Namespace: under, Excludes: field(v, "excludes") != nil,
+					Fallback: fallback, Optional: optional != nil && optional.Value == "true"}
 				if vars := field(v, "vars"); vars != nil {
 					t.Common.Release = field(vars, "RELEASE")
 				}

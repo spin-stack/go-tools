@@ -22,6 +22,35 @@ import (
 // variable go-tools' task names the release's tasks.yml in.
 const CommonInclude = "{{.GO_TOOLS_TASKS}}"
 
+// CommonFallback is the taskfile the include names for an empty GO_TOOLS_TASKS, the path go-tools
+// documents: internal/tasks says what it is for, beside the file it stands in for.
+const CommonFallback = common.Fallback
+
+// withFallback is an include's taskfile that names GO_TOOLS_TASKS with a fallback, whitespace taken
+// out as namesCommon compares it. The quoting is the Go template's, so " or `: YAML's own quotes are
+// either kind, and a repository that formats its YAML with Biome writes the outer ones double, so a
+// path in backticks is the one spelling that needs no escape either way.
+var withFallback = regexp.MustCompile(`^\{\{\.GO_TOOLS_TASKS\|default(?:"([^"]+)"|` + "`([^`]+)`" + `)\}\}$`)
+
+// namesCommon is whether an include's taskfile names go-tools' common tasks, and the taskfile it
+// falls back to for an empty GO_TOOLS_TASKS ("" when it names none). want is what the include is
+// compared with - CommonInclude, and in go-tools itself the tree's own file - and the fallback form
+// is read only for the variable: a repository that includes a file of its own names that file.
+func namesCommon(value, want string) (names bool, fallback string) {
+	value = strings.Join(strings.Fields(value), "")
+	if value == want {
+		return true, ""
+	}
+	if want != CommonInclude {
+		return false, ""
+	}
+	m := withFallback.FindStringSubmatch(value)
+	if m == nil {
+		return false, ""
+	}
+	return true, cmp.Or(m[1], m[2])
+}
+
 const (
 	// taskCommand is go-tools' task command, which no go.mod takes: a go.mod that did was a pull
 	// request in every repository for each release.
@@ -100,13 +129,23 @@ func Common(ctx context.Context, root, included string) ([]Finding, string, erro
 	if t.Common == nil {
 		file := cmp.Or(t.Root, roots[0])
 		out = append(out, Uncommon{"include", file, asked(tool, installed) + ", and this Taskfile does not include go-tools' common tasks. " +
-			"Add to its includes `common: {taskfile: \"" + CommonInclude + "\", flatten: true, vars: {RELEASE: {map: {none: <why it does not release>}}}}`, " +
-			"with RELEASE as the repository is released, and delete or rename its own tasks of those names"})
+			"Add to its includes `common: {taskfile: \"" + CommonInclude + " | default `" + CommonFallback + "`\", optional: true, flatten: true, " +
+			"vars: {RELEASE: {map: {none: <why it does not release>}}}}`, with RELEASE as the repository is released, and delete or rename its own tasks of " +
+			"those names. The fallback and `optional: true` are what let Task's own binary, which sets no GO_TOOLS_TASKS, read the Taskfile at all"})
 	} else {
 		at := t.Common.File + ":" + strconv.Itoa(t.Common.Line)
 		if t.Common.File != t.Root || t.Common.Namespace != "" {
 			out = append(out, Uncommon{"include", at, "go-tools' common tasks are included under the names " + t.Common.Namespace + "<task>, from " + t.Common.File +
 				": the include is the root Taskfile's, with `flatten: true`, so that `versions` is `versions` in every repository"})
+		}
+		// A fallback the tree has not, on an include that is not optional, is Task's own binary
+		// stopping at "No Taskfile found" - the include cycle by another name. Either the
+		// repository commits the file, as the stand-in that says which binary has those tasks, or
+		// the include says `optional: true` and Task skips it.
+		if f := t.Common.Fallback; f != "" && !t.Common.Optional && !listed[path.Join(path.Dir(t.Common.File), f)] {
+			out = append(out, Uncommon{"fallback", at, "the include of go-tools' common tasks falls back to " + f + " for an empty GO_TOOLS_TASKS, " +
+				"which this repository does not have, and the include is not `optional: true`: Task's own binary then stops at \"No Taskfile found\" for " +
+				"every command. Write `optional: true` on the include, or commit " + f + " as the stand-in whose tasks say which binary carries them"})
 		}
 		if t.Common.Excludes {
 			out = append(out, Uncommon{"excludes", at, "the include of go-tools' common tasks has `excludes`, which lets a task of the repository's own answer to a common name: " +
@@ -404,7 +443,8 @@ func bare(flows []flow, installs func(file string) bool) []Uncommon {
 						out = append(out, Uncommon{f.key(j, s) + "/task", f.File + ":" + strconv.Itoa(l.Line),
 							"step " + strconv.Quote(s.Name) + " runs `" + l.Text + "` with nothing before it that installs go-tools' task: add a step before it that uses " +
 								action + " (`uses: " + action + "@<commit>`), which puts go-tools' task on PATH. " +
-								"A bare `task` is whatever Task the runner has, with no GO_TOOLS_TASKS, and stops at `include cycle detected`"})
+								"A bare `task` is whatever Task the runner has, with no GO_TOOLS_TASKS, so it has none of the common tasks - and with no " +
+								"fallback on the include it stops at `include cycle detected` before it runs anything at all"})
 					}
 				}
 			}

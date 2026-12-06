@@ -136,7 +136,8 @@ common name is one Task refuses to load, and the finding is the one that names t
 | rule | the finding's key |
 |---|---|
 | `go.mod` does not take go-tools' task command: a go.mod that pins it makes each go-tools release a pull request in the repository | `common:tool` |
-| the root Taskfile includes `{{.GO_TOOLS_TASKS}}`, with `flatten: true`, so the names are `versions` and not `common:versions` | `common:include` |
+| the root Taskfile includes `{{.GO_TOOLS_TASKS}}`, with `flatten: true`, so the names are `versions` and not `common:versions`. The taskfile may also name a [fallback](../tasks/#the-fallback-and-why-every-include-has-one) for an empty variable, which is the same include to this rule | `common:include` |
+| a fallback the repository has not got is on an include that is `optional: true`, so Task's own binary skips it rather than stopping at `No Taskfile found` | `common:fallback` |
 | the include has no `excludes` | `common:excludes` |
 | no Taskfile of the repository's defines a common name: in the root, or in a file an include gives a namespace (`workflows` in a file included as `lint` is `lint:workflows`) | `common:<file>:<task>` |
 | no Taskfile of the repository's states, in its own `vars:`, a var the common tasks read (`RELEASE`, `VERSIONS_FILES`, `WORKFLOWS_ALSO`, `CONSUMERS`, `GO_TOOLS`, `TO`, `NAME`, `FILE`, `BACK`, `SHA`, `RELEASE_DRY`): an included task reads that one, not the include's, so a root `RELEASE` that is a directory leaves `release` saying the include states none. Rename it after what it holds | `common:<file>:vars:<var>` |
@@ -163,7 +164,9 @@ lint:
 ```
 
 `-common-include` is the taskfile an include names to have the tasks, `{{.GO_TOOLS_TASKS}}` by
-default. go-tools includes its tree's file and passes `-common-include internal/tasks/tasks.yml`.
+default - with or without a [fallback](../tasks/#the-fallback-and-why-every-include-has-one).
+go-tools includes its tree's file and passes `-common-include internal/tasks/tasks.yml`, which
+is compared as written: the fallback form is read only for the variable's own include.
 
 The name of the task CI runs is not one of the rules. It is `lint`, `check` or `gate`, whichever
 the repository has, and the gate asks only that it reaches `lint:workflows`.
