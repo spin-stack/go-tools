@@ -59,9 +59,8 @@ func settles(t *testing.T, patience, pause time.Duration, checked bool, what str
 }
 
 // An edit that holds its test asleep is stopped at a multiple of the time the test takes with
-// nothing broken, and refused, named with what it ran past - not left to the -timeout, which is
-// what a package's slowest whole run may take and holds one of the run's slots that long - with
-// nothing it started left running. In the package's binary, where coverage names the test, and
+// nothing broken. The report names the allowance it ran past and marks the edit inconclusive.
+// Nothing it started is left running. In the package's binary, where coverage names the test, and
 // built alone with no line known, which asks every test: there the run as a whole is allowed the
 // others' time too, and the test that hangs is stopped at its own.
 func TestAnEditThatHangsItsTestIsStoppedAtItsAllowance(t *testing.T) {
@@ -76,9 +75,9 @@ func TestAnEditThatHangsItsTestIsStoppedAtItsAllowance(t *testing.T) {
 	if took := time.Since(started); took > time.Minute {
 		t.Errorf("the edit was stopped after %s, not at its allowance", took)
 	}
-	if tally.Killed != 1 || !strings.Contains(said.String(), "refused   "+m.String()+" (") ||
+	if tally.Killed != 0 || tally.Inconclusive != 1 || !strings.Contains(said.String(), "INCONCLUSIVE  "+m.String()+" (") ||
 		!strings.Contains(said.String(), " ran past 1s, and ") {
-		t.Errorf("the edit that hangs was not refused at its allowance: %s", said.String())
+		t.Errorf("the timed-out edit was not reported as inconclusive: %s", said.String())
 	}
 	if len(tally.Refused) != 0 {
 		t.Errorf("an edit stopped for its time is among the refusals a cache keeps, and a stall would never be asked again: %v", tally.Refused)
@@ -104,7 +103,7 @@ func TestAnEditThatHangsItsTestIsStoppedAtItsAllowance(t *testing.T) {
 }
 
 // With -timeout 0 and a test asked that nobody measured, the run has no bound; a test it asks
-// that was measured is still stopped at its own allowance, and the edit refused for it.
+// that was measured is still stopped at its own allowance, leaving the edit inconclusive.
 func TestAnUnboundedRunStopsATestAtItsOwnAllowance(t *testing.T) {
 	shortMargin(t)
 	dir, _, m := settles(t, 0, 0, true, "- becomes +")

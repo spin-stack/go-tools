@@ -26,23 +26,23 @@ func TestATestProcessIsHeldByItsCgroup(t *testing.T) {
 	}
 	t.Cleanup(func() { testCgroup, memLimit, pidsMax = "", 0, 1024 })
 	memLimit, pidsMax = 64<<20, 32
-	run := func(script string) (string, bool, time.Duration, error) {
+	run := func(script string) (string, resourceError, time.Duration, error) {
 		started := time.Now()
 		out, exceeded, err := bounded("test", exec.CommandContext(t.Context(), "sh", "-c", script), nil)
 		return string(out), exceeded, time.Since(started), err
 	}
 
-	if out, exceeded, _, err := run("echo held"); exceeded || err != nil || out != "held\n" {
+	if out, exceeded, _, err := run("echo held"); exceeded != "" || err != nil || out != "held\n" {
 		t.Errorf("a process within its bound answered %q, exceeded %v, %v", out, exceeded, err)
 	}
 	// tail -n 1 keeps a line until its end, and /dev/zero has none.
-	if _, exceeded, _, _ := run("head -c 512M /dev/zero | tail -n 1 >/dev/null"); !exceeded {
-		t.Error("a process that held 512 MiB under a bound of 64 was not stopped for it")
+	if _, stop, took, _ := run("head -c 512M /dev/zero | tail -n 1 >/dev/null; sleep 5"); !strings.Contains(string(stop), "kernel OOM") || took >= 5*time.Second {
+		t.Errorf("a child caused an OOM but the job did not stop promptly: %v after %s", stop, took)
 	}
-	if _, exceeded, took, _ := run("for i in $(seq 100); do sleep 60 & done; wait"); !exceeded || took > 10*time.Second {
+	if _, exceeded, took, _ := run("for i in $(seq 100); do sleep 60 & done; wait"); !strings.Contains(string(exceeded), "process limit") || took > 10*time.Second {
 		t.Errorf("a process that forked past 32 tasks: exceeded %v after %s", exceeded, took)
 	}
-	if out, exceeded, took, err := run("sleep 60 & echo left"); exceeded || err != nil || took > 10*time.Second {
+	if out, exceeded, took, err := run("sleep 60 & echo left"); exceeded != "" || err != nil || took > 10*time.Second {
 		t.Errorf("a process that left a child running: %q, exceeded %v, %v, after %s", out, exceeded, err, took)
 	}
 

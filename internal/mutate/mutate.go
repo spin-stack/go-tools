@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -744,11 +745,9 @@ const (
 	Unbuildable
 	// Untested: the package has no tests at all, so there was nobody to ask.
 	Untested
-	// Exceeded: the tests held more memory than a test process may, and were stopped. Refused, as
-	// a test that runs out its time is: an edit that makes a loop allocate for ever.
+	// Exceeded: a build or test run was stopped at a resource limit.
 	Exceeded
-	// TimedOut: a test, or the run, went past its allowance (Unbroken), and was stopped. Refused:
-	// an edit that makes a test wait for what never comes.
+	// TimedOut: a test, or the run, went past its allowance (Unbroken), and was stopped.
 	TimedOut
 )
 
@@ -760,6 +759,9 @@ type Answer struct {
 	// ran past.
 	RanPast string
 	Allowed time.Duration
+	// Phase and Stop describe the job and the resource that stopped it (Exceeded).
+	Phase string
+	Stop  resourceError
 	// Took is how long the tests ran.
 	Took time.Duration
 }
@@ -778,12 +780,12 @@ func testArgs(only []string) []string {
 // every process it started once it, or a test in it, runs past what it is allowed.
 func askBinary(ctx context.Context, tree *Tree, what, bin, pkgDir string, env, only []string, a Allowance) (Answer, error) {
 	var (
-		out      []byte
-		exceeded bool
-		runErr   error
-		took     time.Duration
-		pace     *pacer
-		ranOut   bool
+		out    []byte
+		stop   resourceError
+		runErr error
+		took   time.Duration
+		pace   *pacer
+		ranOut bool
 	)
 	// The allowance is the binary's from its start, not the copying of the module into a tree
 	// used for the first time.
@@ -803,7 +805,7 @@ func askBinary(ctx context.Context, tree *Tree, what, bin, pkgDir string, env, o
 		cmd := exec.CommandContext(limited, bin, testArgs(only)...) //nolint:gosec // a test binary this run built
 		cmd.Dir, cmd.Env = at, slices.Concat(env, []string{"TMPDIR=" + tmp})
 		started := time.Now()
-		out, exceeded, runErr = bounded(what, cmd, pace)
+		out, stop, runErr = bounded(what, cmd, pace)
 		took = time.Since(started)
 		ranOut = limited.Err() != nil
 	}); err != nil {
@@ -816,17 +818,26 @@ func askBinary(ctx context.Context, tree *Tree, what, bin, pkgDir string, env, o
 	}
 	test, ranPast := pace.stopped()
 	switch {
-	case exceeded:
+	case stop != "":
 		answer.Outcome = Exceeded
+		answer.Phase = what + " in " + pkgDir
+		answer.Stop = stop
 	case runErr == nil:
 		answer.Outcome = Survived
 	case test != "":
 		answer.Outcome, answer.RanPast, answer.Allowed = TimedOut, test, ranPast
 	case ranOut:
 		answer.Outcome, answer.Allowed = TimedOut, a.Run
+	case cmdDidNotExitNormally(runErr):
+		return answer, fmt.Errorf("mutate: %s in %s: %w", what, pkgDir, runErr)
 	}
 	// Otherwise Killed, the zero Outcome: a test that fails is the edit refused, not this run failing.
 	return answer, nil
+}
+
+func cmdDidNotExitNormally(err error) bool {
+	var exit *exec.ExitError
+	return !errors.As(err, &exit) || exit.ExitCode() < 0
 }
 
 // Asked is how one mutation is put to the tests.
@@ -847,7 +858,9 @@ type Asked struct {
 	Importers []string
 	// Tree is where the tests run, the caller's to hold for the call; nil is one of the call's
 	// own. Never the package's own directory (Tree says why).
-	Tree *Tree
+	Tree      *Tree
+	slots     chan *Tree
+	baselines *importerBaselines
 }
 
 // Run builds the tests of the package the mutated file belongs to where its sources are, and runs
@@ -871,7 +884,7 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		return Answer{Outcome: Untested}, nil
 	}
 	tree := a.Tree
-	if tree == nil {
+	if tree == nil && a.slots == nil {
 		work, err := os.MkdirTemp("", "mutate-tree-")
 		if err != nil {
 			return Answer{}, err
@@ -881,18 +894,12 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 	}
 	// The package's own tests are named from its directory; its importers, from the module's
 	// root, from where this runs.
-	type testRun struct {
-		dir  string
-		pkgs []string
-		only []string
-		what string // what its processes are counted under
-	}
 	var runs []testRun
 	if tests && (a.Reaching == nil || len(a.Reaching) > 0) {
 		runs = append(runs, testRun{dir: dir, pkgs: []string{"."}, only: a.Reaching, what: "the package's tests"})
 	}
 	if len(a.Importers) > 0 {
-		runs = append(runs, testRun{pkgs: a.Importers, what: "the importers' tests"})
+		runs = append(runs, testRun{pkgs: a.Importers, what: "the importers' tests", importer: true})
 	}
 	var said strings.Builder
 	for _, set := range runs {
@@ -904,7 +911,7 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		}
 		for line := range strings.SplitSeq(strings.TrimSpace(string(listed)), "\n") {
 			path, pkgDir, _ := strings.Cut(line, " ")
-			answer, err := runPackage(ctx, tree, path, pkgDir, set.dir, set.what, set.only, a.Unbroken.allowance(pkgDir, set.only, ceiling), a.Overlay, &said)
+			answer, err := a.askPackage(ctx, tree, path, pkgDir, set, ceiling, &said)
 			if err != nil || answer.Outcome != Survived {
 				answer.Said = said.String()
 				return answer, err
@@ -912,6 +919,31 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		}
 	}
 	return Answer{Outcome: Survived, Said: said.String()}, nil
+}
+
+type testRun struct {
+	dir      string
+	pkgs     []string
+	only     []string
+	what     string // what its processes are counted under
+	importer bool
+}
+
+func (a Asked) askPackage(ctx context.Context, tree *Tree, path, pkgDir string, set testRun, ceiling time.Duration, said *strings.Builder) (Answer, error) {
+	if set.importer && a.baselines != nil {
+		hasTests, err := a.baselines.check(ctx, path, pkgDir)
+		if err != nil {
+			return Answer{}, err
+		}
+		if !hasTests {
+			return Answer{Outcome: Survived}, nil
+		}
+	}
+	if a.slots != nil {
+		tree = <-a.slots
+		defer func() { a.slots <- tree }()
+	}
+	return runPackage(ctx, tree, path, pkgDir, set.dir, set.what, set.only, a.Unbroken.allowance(pkgDir, set.only, ceiling), a.Overlay, said)
 }
 
 // runPackage builds the tests of the package at path, from dir, and runs them in the tree's copy
@@ -929,17 +961,19 @@ func runPackage(ctx context.Context, tree *Tree, path, pkgDir, dir, what string,
 	build := exec.CommandContext(ctx, "go", append(args, path)...) //nolint:gosec // go test over this repository's packages
 	build.Dir = dir
 	workIn(build, filepath.Dir(bin))
-	out, exceeded, err := bounded("alone: build "+what, build, nil)
+	phase := "alone: build " + what
+	out, err := boundedBuild(phase, build)
 	said.Write(out)
 	// A build the cancellation killed failed, and would read as the edit not building.
 	if err := ctx.Err(); err != nil {
 		return Answer{}, err
 	}
-	if exceeded {
-		return Answer{Outcome: Exceeded}, nil
+	var stop resourceError
+	if errors.As(err, &stop) {
+		return Answer{Outcome: Exceeded, Phase: phase, Stop: stop, Said: string(out)}, nil
 	}
 	if err != nil {
-		return Answer{Outcome: Unbuildable}, nil //nolint:nilerr // a build that fails is the edit's answer: it asks nothing
+		return Answer{Outcome: Unbuildable, Said: string(out)}, nil //nolint:nilerr // a build that fails is the edit's answer: it asks nothing
 	}
 	if _, err := os.Stat(bin); err != nil {
 		return Answer{Outcome: Survived}, nil //nolint:nilerr // no test binary: the package has no tests

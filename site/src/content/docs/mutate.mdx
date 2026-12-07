@@ -129,9 +129,9 @@ whole module once per edit. `mutate` avoids most of that:
    child process, by re-executing its own binary (`os.Args[0]`), is that test's coverage too: the
    child writes what it ran to a `GOCOVERDIR` beside the test's profile.
 
-5. **Through the importers.** A package with no tests of its own is tried through the packages that
-   import it. If those don't exist either, the run reports the package as untested rather than
-   counting it as a survivor.
+5. **Through the importers.** When the package's own tests let an edit through, `mutate` asks
+   the packages that import it directly. It checks each importer on unmodified code once, when
+   first needed. A package with neither tests nor importers is reported as untested.
 
 </Steps>
 
@@ -143,8 +143,8 @@ an edit is asked of may take four times what it took with nothing broken, plus t
 run of them four times what they all took, plus ten seconds. Past either, the test binary is
 stopped with every process it started. `mutate` measures those times itself, as it measures
 coverage: each of a package's tests alone, and each importer's tests together. A fuzz target, run
-on its seed corpus, and an example each count as a test here. The edit is refused,
-and its line names the test that ran past its allowance, or the run, and the allowance.
+on its seed corpus, and an example each count as a test here. A timeout leaves the edit
+inconclusive. Its line names the test or run that hit the allowance.
 
 Every build a test makes, a test that runs `go build` or `go test` itself, is made with
 `-trimpath`, added to the `GOFLAGS` the run has. Each edit is asked in a copy of the module, and
@@ -160,10 +160,9 @@ no bound for the run, as it is for `go test`, and each measured test still has i
 when every test of the package is asked about the edit.
 
 `-cache <dir>` keeps the edits already refused, so a second run over the same code tries only the
-rest. An edit stopped for its time or its memory is not kept, and the next run asks it again: a
-stall of a loaded machine stops a test as a hang does, and `-mem` is by default a share of what was
-free when the run started, so an edit refused under one bound may pass under another. It is off by default: a run from scratch is the one to trust when a test reads files from
-outside its package.
+rest. The cache keeps completed test failures. A later run asks inconclusive edits again because
+available resources can vary between runs. The cache is off by default. A run from scratch also
+accounts for files a test reads from outside its package.
 
 ## Running it
 
@@ -180,12 +179,13 @@ cache that keeps a pull request's refused edits for its next run.
 | `-max` | `12` | how many edits to run at most |
 | `-j` | half the CPUs | how many edits run at once |
 | `-timeout` | `5m` | how long one package's tests may take at most; a test or a run is stopped sooner, at four times what it took unbroken plus 10s |
-| `-mem` | its share of free memory | GiB one test process may hold; negative for no limit (Linux) |
+| `-mem` | its share of free memory | GiB a build or test job and its child processes may hold. A negative value disables the per-job memory limit on Linux. |
 | `-cache` | none | a directory to keep refused edits in between runs |
 | `-stale-exempts` | | report and fail on `mutate-exempt` reasons over nothing |
 
-It exits 0 when every edit was refused, 1 when one survived, and 2 when it could not run or a test
-failed with nothing broken.
+It exits 0 when every tested edit was refused and 1 when one survived. It exits 2 if it could
+not complete the run, a baseline failed, or any edit was inconclusive. It still reports any
+survivors found in an incomplete run.
 
 ### A test that fails with nothing broken
 
@@ -195,10 +195,9 @@ run still asks every edit and prints the test's output, then exits 2 naming the 
 test. A pass here would be a green check over a failing test. The fix is the test's: what it reads
 that the copy doesn't have, or a path it shares with a test run beside it.
 
-The packages that import the one being broken are checked the same way. Before the first edit,
-`mutate` runs each importer's tests once on your code as it is. If one fails, the run stops
-there and exits 2, naming the importer and the test. Asked anyway, that test would refuse every
-edit put to it, and the run would report `0 survived` over a broken test.
+When the package's own tests let an edit through, `mutate` checks the importer's baseline
+before asking it about the edit. A failing baseline makes the run exit 2 and names the importer
+and the test.
 
 ### Tests that need an environment
 
@@ -238,9 +237,11 @@ are files the same tests would leave in your checkout under `go test`.
 
 ### Keeping a broken edit from taking the machine
 
-An edit can turn a loop into one that never ends or a slice into one that grows forever. Every
-test process is limited to its share of the memory that was free when the run started (`-mem`).
-On Linux, run it in a cgroup systemd delegates:
+An edit can turn a loop into one that never ends or a slice into one that grows forever. Each
+build or test job has a memory limit for itself and its child processes. By default, the limit is
+the available memory when `mutate` starts divided by `-j`. A job stopped for memory or tasks
+leaves its baseline or edit inconclusive. The report identifies the stage and the resource.
+On Linux, run it in a cgroup systemd delegates.
 
 ```sh
 systemd-run --user --scope -p Delegate=yes mutate

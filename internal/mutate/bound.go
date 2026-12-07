@@ -54,15 +54,13 @@ func Confine(ctx context.Context) (string, error) {
 	return dir, err
 }
 
-// bound is what a test process is held to, as a report names it.
-func bound() string {
-	switch {
-	case testCgroup == "":
-		return gib(memLimit)
-	case memLimit == 0:
-		return fmt.Sprintf("%d tasks", pidsMax)
-	}
-	return fmt.Sprintf("%s or %d tasks", gib(memLimit), pidsMax)
+// resourceError is what prevented a build or test run from finishing.
+type resourceError string
+
+func (s resourceError) Error() string { return string(s) }
+
+func memoryStop() resourceError {
+	return resourceError(fmt.Sprintf("memory limit (%s)", gib(memLimit)))
 }
 
 // gib is n bytes as people read it.
@@ -70,11 +68,9 @@ func gib(n int64) string {
 	return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
 }
 
-// bounded is combined, with cmd and every process it starts stopped once they hold more than
-// memLimit between them; exceeded says they were. A go test is the go command, its compiler and
-// the test binary, and the binary is the one that grows. What cmd says is written to tap as well,
-// as it says it, where tap is not nil.
-func bounded(what string, cmd *exec.Cmd, tap io.Writer) (out []byte, exceeded bool, err error) {
+// bounded captures cmd's output and stops the job at its resource limit. It also
+// streams the output to tap when one is given.
+func bounded(what string, cmd *exec.Cmd, tap io.Writer) (out []byte, stop resourceError, err error) {
 	var buf bytes.Buffer
 	said := io.Writer(&buf)
 	if tap != nil {
@@ -83,8 +79,8 @@ func bounded(what string, cmd *exec.Cmd, tap io.Writer) (out []byte, exceeded bo
 	cmd.Stdout, cmd.Stderr = said, said
 	defer endsWithRun(cmd)()
 	if testCgroup != "" {
-		exceeded, err := confined(what, cmd)
-		return buf.Bytes(), exceeded, err
+		stop, err := confined(what, cmd)
+		return buf.Bytes(), stop, err
 	}
 	// Cancelled, cmd is stopped with every process under it, as one that holds too much is: one a
 	// test started with an environment of its own has no mark, and would outlive the run.
@@ -99,7 +95,7 @@ func bounded(what string, cmd *exec.Cmd, tap io.Writer) (out []byte, exceeded bo
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		account(what, cmd, time.Since(started))
-		return nil, false, err
+		return nil, "", err
 	}
 	// Its own scan of /proc each tick, a couple of milliseconds: at -j 10 a fifth of one core,
 	// beside the ten test processes it measures.
@@ -112,12 +108,14 @@ func bounded(what string, cmd *exec.Cmd, tap io.Writer) (out []byte, exceeded bo
 	err = cmd.Wait()
 	close(done)
 	endMarked(mark)
-	exceeded = <-stopped
+	if <-stopped {
+		stop = memoryStop()
+	}
 	account(what, cmd, time.Since(started))
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // cmd itself succeeded; what it left holding the output is not its answer
 	}
-	return buf.Bytes(), exceeded, err
+	return buf.Bytes(), stop, err
 }
 
 // marked puts in cmd's environment a mark of its own, which every process it starts inherits
@@ -155,6 +153,18 @@ func holds(pid string, mark []byte) bool {
 		}
 	}
 	return false
+}
+
+// boundedBuild gives builds the same process budget as the binaries they produce.
+func boundedBuild(what string, cmd *exec.Cmd) ([]byte, error) {
+	if testProcs > 0 {
+		cmd.Env = append(cmd.Environ(), "GOMAXPROCS="+strconv.Itoa(testProcs))
+	}
+	out, stop, err := bounded(what, cmd, nil)
+	if stop != "" {
+		return out, fmt.Errorf("%s: %w", what, stop)
+	}
+	return out, err
 }
 
 // watch measures proc's tree every memPoll until done, and stops it once it holds more than

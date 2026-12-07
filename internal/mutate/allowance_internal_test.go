@@ -17,7 +17,7 @@ func TestARunIsAllowedAMultipleOfWhatItsTestsTook(t *testing.T) {
 	unbroken.recordTests("testdata", map[string]time.Duration{"TestA": time.Second, "TestB": 2 * time.Second})
 	importer := t.TempDir()
 	unbroken.recordTests(importer, map[string]time.Duration{"TestA": time.Second})
-	unbroken.recordWhole(importer, 30*time.Second)
+	unbroken.recordWhole(importer, 30*time.Second, map[string]time.Duration{"TestA": time.Second})
 	examples := t.TempDir()
 	unbroken.recordTests(examples, map[string]time.Duration{})
 	measured, err := filepath.Abs("testdata")
