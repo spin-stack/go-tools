@@ -33,16 +33,21 @@ var margin = 10 * time.Second
 
 // Unbroken is how long tests took with nothing broken, by the absolute directory of their package:
 // each test - a package's own each alone (Cover), an importer's as its run said - and an importer's
-// tests together (brokenImporters). Measured before any edit of the package is asked.
+// tests together. Each measurement precedes the relevant runs of modified code.
 type Unbroken struct {
 	mu    sync.Mutex
 	tests map[string]map[string]time.Duration
-	whole map[string]time.Duration
+	whole map[string]wholeTime
+}
+
+type wholeTime struct {
+	run   time.Duration
+	tests map[string]time.Duration
 }
 
 // NewUnbroken is an Unbroken with nothing measured: every run is allowed -timeout.
 func NewUnbroken() *Unbroken {
-	return &Unbroken{tests: map[string]map[string]time.Duration{}, whole: map[string]time.Duration{}}
+	return &Unbroken{tests: map[string]map[string]time.Duration{}, whole: map[string]wholeTime{}}
 }
 
 func (u *Unbroken) recordTests(dir string, took map[string]time.Duration) {
@@ -51,10 +56,10 @@ func (u *Unbroken) recordTests(dir string, took map[string]time.Duration) {
 	u.tests[absDir(dir)] = took
 }
 
-func (u *Unbroken) recordWhole(dir string, took time.Duration) {
+func (u *Unbroken) recordWhole(dir string, took time.Duration, tests map[string]time.Duration) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.whole[absDir(dir)] = took
+	u.whole[absDir(dir)] = wholeTime{run: took, tests: tests}
 }
 
 // Allowance is how long one run of tests may take, and each test in it from when it starts.
@@ -77,11 +82,15 @@ func (u *Unbroken) allowance(dir string, only []string, ceiling time.Duration) A
 	defer u.mu.Unlock()
 	dir = absDir(dir)
 	tests := u.tests[dir]
+	whole, hasWhole := u.whole[dir]
+	if only == nil && hasWhole {
+		tests = whole.tests
+	}
 	for test, took := range tests {
 		a.Each[test] = slack*took + margin
 	}
-	run, ok := u.whole[dir]
-	if only != nil || !ok {
+	run, ok := whole.run, hasWhole
+	if only != nil || !hasWhole {
 		run, ok = sum(tests, only)
 	}
 	switch {

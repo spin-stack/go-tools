@@ -94,30 +94,32 @@ var confinedRuns atomic.Int64
 
 // confined is bounded in a child of testCgroup: the kernel holds cmd and everything it starts to
 // memLimit with no swap, and to pidsMax tasks, and what is left when cmd ends is killed with it.
-// exceeded says they reached either.
+// stop names the resource that prevented completion.
 //
 // mutate-lane: TestATestProcessIsHeldByItsCgroup
-func confined(what string, cmd *exec.Cmd) (exceeded bool, err error) {
+func confined(what string, cmd *exec.Cmd) (stop resourceError, err error) {
 	dir := filepath.Join(testCgroup, "t"+strconv.FormatInt(confinedRuns.Add(1), 10))
 	if err := os.Mkdir(dir, 0o755); err != nil {
-		return false, err
+		return "", err
 	}
 	defer release(dir)
 	limits := [][2]string{
 		{"pids.max", strconv.Itoa(pidsMax)},
 		{"memory.swap.max", "0"},
+		// The command must end when any of its children causes an OOM.
+		{"memory.oom.group", "1"},
 	}
 	if memLimit > 0 {
 		limits = append(limits, [2]string{"memory.max", strconv.FormatInt(memLimit, 10)})
 	}
 	for _, l := range limits {
 		if err := set(dir, l[0], l[1]); err != nil {
-			return false, err
+			return "", err
 		}
 	}
 	fd, err := os.Open(dir)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer func() { _ = fd.Close() }()
 
@@ -128,7 +130,7 @@ func confined(what string, cmd *exec.Cmd) (exceeded bool, err error) {
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		account(what, cmd, time.Since(started))
-		return false, err
+		return "", err
 	}
 	done, stopped := make(chan struct{}), make(chan bool)
 	go func() { stopped <- watchPids(dir, done) }()
@@ -139,7 +141,16 @@ func confined(what string, cmd *exec.Cmd) (exceeded bool, err error) {
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // cmd itself succeeded; what it left is release's
 	}
-	return stoppedAtPids || event(dir, "memory.events", "oom_kill") > 0, err
+	switch {
+	case event(dir, "memory.events", "oom_kill") > 0:
+		if memLimit > 0 {
+			return resourceError(fmt.Sprintf("kernel OOM (job memory limit %s)", gib(memLimit))), err
+		}
+		return "kernel OOM", err
+	case stoppedAtPids || event(dir, "pids.events", "max") > 0:
+		return resourceError(fmt.Sprintf("process limit (%d tasks)", pidsMax)), err
+	}
+	return "", err
 }
 
 // watchPids kills dir's processes once a fork was refused there, and says whether it did: what

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -77,6 +78,71 @@ func TestACacheAsksOnlyWhatARunOverTheSameCodeDidNot(t *testing.T) {
 	assert.Contains(t, out, fmt.Sprintf("mutate: 2 refused by a run over the same code already (%s); asking about 0\n", cache))
 	assert.Contains(t, out, "mutate: 2 refused, 0 survived")
 	assert.NotContains(t, out, "  refused   ", "an edit the cache holds is asked again")
+}
+
+func TestAResourceLimitCannotPassTheGate(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux process accounting")
+	}
+	repo := t.TempDir()
+	files := map[string]string{
+		"go.mod":           "module example.com/budget\n\ngo 1.24\n",
+		"choice/choice.go": "package choice\n\nfunc Ready() int { return 0 }\n",
+		"client/client_test.go": `package client
+
+import (
+	"os"
+	"runtime"
+	"testing"
+	"time"
+
+	"example.com/budget/choice"
+)
+
+func TestClientFinishes(t *testing.T) {
+	if os.Getenv("MUTATE_FIXTURE_LARGE_BASELINE") != "" || choice.Ready() != 1 {
+		pages := make([]byte, 192<<20)
+		for offset := 0; offset < len(pages); offset += os.Getpagesize() {
+			pages[offset] = 1
+		}
+		time.Sleep(300 * time.Millisecond)
+		runtime.KeepAlive(pages)
+	}
+}
+`,
+	}
+	for path, content := range files {
+		file := filepath.Join(repo, path)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o700))
+		require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+	}
+	gittest.Run(t, repo, "init", "-q")
+	gittest.Run(t, repo, "add", ".")
+	gittest.Run(t, repo, "commit", "-qm", "baseline")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "choice/choice.go"),
+		[]byte("package choice\n\nfunc Ready() int { return 1 }\n"), 0o600))
+
+	args := []string{"-base", "HEAD", "-j", "1", "-max", "1", "-cache", t.TempDir()}
+	t.Run("the baseline cannot finish", func(t *testing.T) {
+		t.Setenv("MUTATE_FIXTURE_LARGE_BASELINE", "1")
+		status, out, stderr := mutateIn(t, repo, append(slices.Clone(args), "-mem", "0.125")...)
+		assert.Equal(t, 2, status, "%s\n%s", out, stderr)
+		assert.Contains(t, stderr, "baseline for ./client is inconclusive")
+		assert.Contains(t, stderr, "memory limit")
+		assert.NotContains(t, stderr, "fails with nothing broken")
+	})
+	t.Run("only the mutant cannot finish", func(t *testing.T) {
+		status, out, stderr := mutateIn(t, repo, append(slices.Clone(args), "-mem", "0.125")...)
+		assert.Equal(t, 2, status, "%s\n%s", out, stderr)
+		assert.Contains(t, out, "INCONCLUSIVE")
+		assert.Contains(t, out, "0 refused")
+		assert.Contains(t, out, "memory limit")
+	})
+	t.Run("the test can finish", func(t *testing.T) {
+		status, out, stderr := mutateIn(t, repo, append(slices.Clone(args), "-mem", "0.5")...)
+		assert.Equal(t, 1, status, "%s\n%s", out, stderr)
+		assert.Contains(t, out, "SURVIVED")
+	})
 }
 
 // A change with nothing to break passes, and says why, rather than reading as a run that asked.

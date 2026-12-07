@@ -44,11 +44,11 @@ func TestAnEditWithNoCoverageIsAskedOfEveryTest(t *testing.T) {
 }
 
 // An edit that flips the only exit of a loop that appends has it allocate for ever: its tests are
-// stopped at the bound and the edit is refused, named with it, in the package's binary and built
+// stopped at the bound and the edit is inconclusive, in the package's binary and built
 // alone - where the go command and its compiler are in the tree measured, and the test binary its
 // child, which is stopped with it. The fixture gives up at a gigabyte and sleeps, so a bound that
 // does not hold fails here rather than taking the machine.
-func TestAnEditThatAllocatesForEverIsStoppedAndRefused(t *testing.T) {
+func TestAnEditThatAllocatesForEverIsInconclusive(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
 		"go.mod": "module example.com/grows\n\ngo 1.24\n",
@@ -90,8 +90,9 @@ func TestAnEditThatAllocatesForEverIsStoppedAndRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tally.Killed != 1 || !strings.Contains(said.String(), "refused   "+plan[0].String()+" (its tests held over 0.2 GiB, and were stopped)") {
-		t.Errorf("the edit in the package's binary was not refused at its bound: %s", said.String())
+	if tally.Killed != 0 || tally.Inconclusive != 1 || !strings.Contains(said.String(), "INCONCLUSIVE  "+plan[0].String()) ||
+		!strings.Contains(said.String(), "memory limit") {
+		t.Errorf("the edit stopped at its memory limit was not inconclusive: %s", said.String())
 	}
 	if err := cache.Keep(tally.Refused); err != nil {
 		t.Fatal(err)
