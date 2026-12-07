@@ -45,16 +45,15 @@ func TestAnEditWithNoCoverageIsAskedOfEveryTest(t *testing.T) {
 
 // An edit that flips the only exit of a loop that appends has it allocate for ever: its tests are
 // stopped at the bound and the edit is inconclusive, in the package's binary and built
-// alone - where the go command and its compiler are in the tree measured, and the test binary its
-// child, which is stopped with it. The fixture gives up at a gigabyte and sleeps, so a bound that
-// does not hold fails here rather than taking the machine.
+// alone, where the build and the test run each have the bound. The fixture releases its memory
+// after a second if the bound fails.
 func TestAnEditThatAllocatesForEverIsInconclusive(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
 		"go.mod": "module example.com/grows\n\ngo 1.24\n",
 		"code.go": "package grows\n\nimport (\n\t\"path\"\n\t\"time\"\n)\n\nfunc Ancestors(dir string) []string {\n\tvar out []string\n" +
-			"\tfor d := path.Dir(path.Clean(dir)); len(out) < 1<<26; d = path.Dir(d) {\n\t\tout = append(out, d)\n" +
-			"\t\tif d == \"/\" {\n\t\t\treturn out\n\t\t}\n\t}\n\ttime.Sleep(time.Hour)\n\treturn nil\n}\n",
+			"\tfor d := path.Dir(path.Clean(dir)); len(out) < 1<<24; d = path.Dir(d) {\n\t\tout = append(out, d)\n" +
+			"\t\tif d == \"/\" {\n\t\t\treturn out\n\t\t}\n\t}\n\ttime.Sleep(time.Second)\n\treturn nil\n}\n",
 		"code_test.go": "package grows\n\nimport \"testing\"\n\nfunc TestAncestors(t *testing.T) {\n" +
 			"\tif got := Ancestors(\"/srv\"); len(got) != 1 {\n\t\tt.Fatalf(\"%d ancestors\", len(got))\n\t}\n}\n",
 	} {
@@ -87,10 +86,10 @@ func TestAnEditThatAllocatesForEverIsInconclusive(t *testing.T) {
 	cache := lookUp(t, store, plan)
 	var said strings.Builder
 	tally, err := RunAll(t.Context(), plan, nil, "2m", 1, &said)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || !strings.Contains(err.Error(), "1 inconclusive edit") {
+		t.Fatalf("a stopped test run returned %v", err)
 	}
-	if tally.Killed != 0 || tally.Inconclusive != 1 || !strings.Contains(said.String(), "INCONCLUSIVE  "+plan[0].String()) ||
+	if tally.Killed != 0 || len(tally.Inconclusive) != 1 || !strings.Contains(said.String(), "INCONCLUSIVE  "+plan[0].String()) ||
 		!strings.Contains(said.String(), "memory limit") {
 		t.Errorf("the edit stopped at its memory limit was not inconclusive: %s", said.String())
 	}
@@ -114,7 +113,7 @@ func TestAnEditThatAllocatesForEverIsInconclusive(t *testing.T) {
 	if outcome, out := runTests(t, plan[0], Asked{Overlay: overlay, Timeout: "2m"}); outcome != Exceeded {
 		t.Errorf("the edit built alone was %v, not stopped at its bound: %s", outcome, out)
 	}
-	// Killed, it is gone once the kernel has reaped it; left running, it sleeps for an hour.
+	// The process stopped for memory is gone once the kernel has reaped it.
 	deadline := time.Now().Add(5 * time.Second)
 	for left := running("grows.test"); len(left) > 0; left = running("grows.test") {
 		if time.Now().After(deadline) {

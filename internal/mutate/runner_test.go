@@ -125,9 +125,9 @@ func TestATestThatAlwaysFailsRefusesNothing(t *testing.T) {
 
 // An importer's test that fails with nothing broken would refuse every edit asked of it, and the
 // run would report none survived: an always-failing test in spin-stack/machine#418 gave
-// "0 survived" on every run, all of them invalid. An importer that a mutation needs is checked
-// on the unmodified code first. A mutation the package tests already refused needs no importer.
-func TestAnImporterIsCheckedOnlyWhenItsAnswerIsNeeded(t *testing.T) {
+// "0 survived" on every run, all of them invalid. Each importer's tests are run once on the code
+// as it is before any edit, and the run refuses to start, naming the test.
+func TestAnImporterTestThatAlwaysFailsStopsTheRunBeforeAnyEdit(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
 		"go.mod":          "module example.com/importerbroken\n\ngo 1.24\n",
@@ -149,25 +149,11 @@ func TestAnImporterIsCheckedOnlyWhenItsAnswerIsNeeded(t *testing.T) {
 	}
 	var said strings.Builder
 	tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use"}}, "2m", 2, &said)
-	require.Error(t, err, "a run whose importer failed on unmodified code passed: %s", said.String())
+	require.Error(t, err, "a run whose importer has a test that fails with nothing broken started: %s", said.String())
 	assert.Contains(t, err.Error(), "./use: TestBroken")
 	assert.Equal(t, []string{"./use: TestBroken"}, tally.Broken)
 	assert.Zero(t, tally.Killed, "an edit was asked, and refused by a test broken regardless: %s", said.String())
-	assert.NotContains(t, said.String(), "refused", "a broken importer refused an edit: %s", said.String())
-
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "lib/lib_test.go"), []byte(`package lib
-import "testing"
-func TestDouble(t *testing.T) {
-	if Double(2) != 4 {
-		t.Fatal("not double")
-	}
-}
-`), 0o600))
-	said.Reset()
-	tally, err = mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use"}}, "2m", 1, &said)
-	require.NoError(t, err, "the unrelated importer's baseline ran: %s", said.String())
-	assert.Equal(t, len(plan), tally.Killed)
-	assert.Empty(t, tally.Broken)
+	assert.NotContains(t, said.String(), "refused", "an edit was asked before the importers were: %s", said.String())
 }
 
 // A package with no tests of its own is asked through the packages that import it, each built

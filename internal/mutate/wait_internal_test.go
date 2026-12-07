@@ -25,8 +25,8 @@ func shortMargin(t *testing.T) {
 }
 
 // settles is a module whose Settle sleeps a millisecond n times, counting down to zero: an edit
-// that counts up never reaches zero, and holds its caller asleep for ever, as an inverted wait loop
-// does. TestPatience sleeps for patience first; TestSettle writes its process's ID to pid, sleeps
+// that counts up takes longer than the test's allowance. The fixture returns after a few seconds
+// so it also finishes if the allowance is broken. TestPatience sleeps for patience first; TestSettle writes its process's ID to pid, sleeps
 // for pause and asks Settle for three, checking the count where checked. The edit is what names.
 func settles(t *testing.T, patience, pause time.Duration, checked bool, what string) (dir, pid string, m Mutation) {
 	t.Helper()
@@ -34,7 +34,7 @@ func settles(t *testing.T, patience, pause time.Duration, checked bool, what str
 	for name, body := range map[string]string{
 		"go.mod": "module example.com/settles\n\ngo 1.24\n",
 		"code.go": "package settles\n\nimport \"time\"\n\nfunc Settle(n int) int {\n\tslept := 0\n" +
-			"\tfor left := n; left > 0; left = left - 1 {\n\t\ttime.Sleep(time.Millisecond)\n\t\tslept++\n\t}\n\treturn slept\n}\n",
+			"\tfor left := n; left > 0 && slept < 2500; left = left - 1 {\n\t\ttime.Sleep(time.Millisecond)\n\t\tslept++\n\t}\n\treturn slept\n}\n",
 		"code_test.go": "package settles\n\nimport (\n\t\"os\"\n\t\"strconv\"\n\t\"testing\"\n\t\"time\"\n)\n\n" +
 			fmt.Sprintf("func TestPatience(t *testing.T) {\n\ttime.Sleep(%d)\n}\n\n", patience) +
 			"func TestSettle(t *testing.T) {\n" +
@@ -69,13 +69,13 @@ func TestAnEditThatHangsItsTestIsStoppedAtItsAllowance(t *testing.T) {
 	started := time.Now()
 	var said strings.Builder
 	tally, err := RunAll(t.Context(), []Mutation{m}, nil, "10m", 1, &said)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || !strings.Contains(err.Error(), "1 inconclusive edit") {
+		t.Fatalf("a stopped test run returned %v", err)
 	}
 	if took := time.Since(started); took > time.Minute {
 		t.Errorf("the edit was stopped after %s, not at its allowance", took)
 	}
-	if tally.Killed != 0 || tally.Inconclusive != 1 || !strings.Contains(said.String(), "INCONCLUSIVE  "+m.String()+" (") ||
+	if tally.Killed != 0 || len(tally.Inconclusive) != 1 || !strings.Contains(said.String(), "INCONCLUSIVE  "+m.String()+" (") ||
 		!strings.Contains(said.String(), " ran past 1s, and ") {
 		t.Errorf("the timed-out edit was not reported as inconclusive: %s", said.String())
 	}

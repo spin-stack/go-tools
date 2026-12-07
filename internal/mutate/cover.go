@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -87,15 +86,36 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	bin, tests, err := coverBinary(ctx, dir, work, slots)
-	if err != nil || bin == "" {
-		return nil, err //nolint:nilnil // a package with no test binary has no coverage
+	bin := filepath.Join(work, "pkg.test")
+	build := exec.CommandContext(ctx, "go", "test", "-c", "-cover", "-covermode=set", "-o", bin, ".")
+	build.Dir = dir
+	workIn(build, work)
+	tree := <-slots
+	out, err := combined("cover: build the package's tests", build)
+	slots <- tree
+	if err != nil {
+		return nil, fmt.Errorf("mutate: building %s's tests with coverage: %w: %s", dir, err, out)
+	}
+	if _, err := os.Stat(bin); err != nil {
+		return nil, nil //nolint:nilnil // no test binary: the package has no tests
 	}
 	name := exec.CommandContext(ctx, "go", "list", "-f", "{{.ImportPath}}", ".")
 	name.Dir = dir
 	importPath, err := output("listing", name)
 	if err != nil {
 		return nil, fmt.Errorf("mutate: naming %s: %w", dir, err)
+	}
+	list := exec.CommandContext(ctx, bin, "-test.list", ".*") //nolint:gosec // the binary this built
+	list.Dir = dir                                            // mutate-exempt: listing runs no test, so where it runs changes nothing it says
+	listed, err := output("listing", list)
+	if err != nil {
+		return nil, fmt.Errorf("mutate: listing %s's tests: %w", dir, err)
+	}
+	var tests []string
+	for name := range strings.FieldsSeq(string(listed)) {
+		if runByDefault(name) {
+			tests = append(tests, name)
+		}
 	}
 
 	c := &Coverage{reached: map[string]map[string][]span{}, blocks: map[string][]span{}, failing: map[string]bool{},
@@ -104,10 +124,8 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 	var wg sync.WaitGroup
 	var treeErr, limitErr error
 	for i, test := range tests {
-		wg.Add(1)
 		tree := <-slots
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { slots <- tree }()
 			profile := filepath.Join(work, strconv.Itoa(i)+".cov")
 			// A test that runs the package in a child, re-executing its own binary, has the
@@ -122,15 +140,15 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 			// gate does with it is ask the test about no edit, since it fails whatever the edit -
 			// and say so, since an edit only it reaches then reads as one nothing holds.
 			var (
-				said   []byte
-				stop   resourceError
-				runErr error
-				took   time.Duration
+				said     []byte
+				resource resourceError
+				runErr   error
+				took     time.Duration
 			)
 			if err := tree.in(ctx, dir, func(at, tmp string) {
 				run.Dir, run.Env = at, append(run.Env, "TMPDIR="+tmp)
 				started := time.Now()
-				said, stop, runErr = bounded("cover: run one test", run, nil)
+				said, resource, runErr = bounded("cover: run one test", run, nil)
 				took = time.Since(started)
 			}); err != nil {
 				mu.Lock()
@@ -142,9 +160,9 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 			if ctx.Err() != nil {
 				return
 			}
-			if stop != "" {
+			if resource != "" {
 				mu.Lock()
-				limitErr = cmp.Or(limitErr, fmt.Errorf("mutate: baseline for %s: %s is inconclusive: %w", dir, test, stop))
+				limitErr = cmp.Or(limitErr, fmt.Errorf("%s: %s: %w", dir, test, resource))
 				mu.Unlock()
 				return
 			}
@@ -158,9 +176,6 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 			// Whether or not its profile can be read: a run of every test runs this one too.
 			mu.Lock()
 			c.took[test] = took
-			if failed {
-				c.failing[test] = true
-			}
 			mu.Unlock()
 			prefix := strings.TrimSpace(string(importPath)) + "/"
 			spans, blocks, err := readProfile(profile, prefix)
@@ -172,6 +187,9 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 			}
 			mu.Lock()
 			defer mu.Unlock()
+			if failed {
+				c.failing[test] = true
+			}
 			// Every profile of one binary counts the same blocks.
 			maps.Copy(c.blocks, blocks)
 			for file, s := range spans {
@@ -180,7 +198,7 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 				}
 				c.reached[file][test] = s
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
@@ -190,43 +208,6 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 		return nil, err
 	}
 	return c, nil
-}
-
-// coverBinary builds and lists the package's tests within the run's job budget.
-func coverBinary(ctx context.Context, dir, work string, slots chan *Tree) (string, []string, error) {
-	bin := filepath.Join(work, "pkg.test")
-	build := exec.CommandContext(ctx, "go", "test", "-c", "-cover", "-covermode=set", "-o", bin, ".")
-	build.Dir = dir
-	workIn(build, work)
-	tree := <-slots
-	out, err := boundedBuild("cover: build the package's tests", build)
-	slots <- tree
-	if err != nil {
-		return "", nil, fmt.Errorf("mutate: building %s's tests with coverage: %w: %s", dir, err, out)
-	}
-	if _, err := os.Stat(bin); errors.Is(err, os.ErrNotExist) {
-		return "", nil, nil //nolint:nilerr // go test -c writes no binary for a package without tests
-	} else if err != nil {
-		return "", nil, err
-	}
-	list := exec.CommandContext(ctx, bin, "-test.list", ".*") //nolint:gosec // the binary this built
-	list.Dir = dir                                            // mutate-exempt: listing runs no test, so where it runs changes nothing it says
-	tree = <-slots
-	listed, stop, err := bounded("cover: list the package's tests", list, nil)
-	slots <- tree
-	if stop != "" {
-		return "", nil, fmt.Errorf("mutate: listing %s's tests: %w", dir, stop)
-	}
-	if err != nil {
-		return "", nil, fmt.Errorf("mutate: listing %s's tests: %w", dir, err)
-	}
-	var tests []string
-	for name := range strings.FieldsSeq(string(listed)) {
-		if runByDefault(name) {
-			tests = append(tests, name)
-		}
-	}
-	return bin, tests, nil
 }
 
 // runByDefault is whether a run of a test binary with no flag but -test.run runs what -test.list

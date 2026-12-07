@@ -130,8 +130,8 @@ whole module once per edit. `mutate` avoids most of that:
    child writes what it ran to a `GOCOVERDIR` beside the test's profile.
 
 5. **Through the importers.** When the package's own tests let an edit through, `mutate` asks
-   the packages that import it directly. It checks each importer on unmodified code once, when
-   first needed. A package with neither tests nor importers is reported as untested.
+   the packages that import it directly. A package with neither tests nor importers is reported
+   as untested.
 
 </Steps>
 
@@ -185,7 +185,7 @@ cache that keeps a pull request's refused edits for its next run.
 
 It exits 0 when every tested edit was refused and 1 when one survived. It exits 2 if it could
 not complete the run, a baseline failed, or any edit was inconclusive. It still reports any
-survivors found in an incomplete run.
+individual outcomes it found before returning.
 
 ### A test that fails with nothing broken
 
@@ -195,9 +195,8 @@ run still asks every edit and prints the test's output, then exits 2 naming the 
 test. A pass here would be a green check over a failing test. The fix is the test's: what it reads
 that the copy doesn't have, or a path it shares with a test run beside it.
 
-When the package's own tests let an edit through, `mutate` checks the importer's baseline
-before asking it about the edit. A failing baseline makes the run exit 2 and names the importer
-and the test.
+Before asking about edits, `mutate` checks the importers on unmodified code. A failing
+baseline makes the run exit 2 and names the importer and the test.
 
 ### Tests that need an environment
 
@@ -238,9 +237,9 @@ are files the same tests would leave in your checkout under `go test`.
 ### Keeping a broken edit from taking the machine
 
 An edit can turn a loop into one that never ends or a slice into one that grows forever. Each
-build or test job has a memory limit for itself and its child processes. By default, the limit is
+test run and an edit built on its own have a memory limit for the process and its children. By default, the limit is
 the available memory when `mutate` starts divided by `-j`. A job stopped for memory or tasks
-leaves its baseline or edit inconclusive. The report identifies the stage and the resource.
+leaves its baseline or edit inconclusive. The report identifies the resource.
 On Linux, run it in a cgroup systemd delegates.
 
 ```sh
