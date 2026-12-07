@@ -155,18 +155,6 @@ func holds(pid string, mark []byte) bool {
 	return false
 }
 
-// boundedBuild gives builds the same process budget as the binaries they produce.
-func boundedBuild(what string, cmd *exec.Cmd) ([]byte, error) {
-	if testProcs > 0 {
-		cmd.Env = append(cmd.Environ(), "GOMAXPROCS="+strconv.Itoa(testProcs))
-	}
-	out, stop, err := bounded(what, cmd, nil)
-	if stop != "" {
-		return out, fmt.Errorf("%s: %w", what, stop)
-	}
-	return out, err
-}
-
 // watch measures proc's tree every memPoll until done, and stops it once it holds more than
 // limit, which it answers.
 func watch(proc *os.Process, limit int64, done <-chan struct{}) bool {

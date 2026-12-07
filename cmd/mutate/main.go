@@ -32,7 +32,7 @@ func main() {
 }
 
 // run is the command, answering its exit status: 0 when no edit survived, 1 when one did, 2 when
-// an edit could not be decided, and 130 when an interrupt or SIGTERM stopped it: what a shell
+// the edits could not be asked, and 130 when an interrupt or SIGTERM stopped it: what a shell
 // answers for a process Ctrl+C ended, so a script tells a run stopped from one that failed.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("mutate", flag.ContinueOnError)
@@ -49,7 +49,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	staleOnly := fs.Bool("stale-exempts", false, "report every mutate-exempt reason in the tree that covers no edit this tool makes, and fail on one")
 	// Off unless named: a run from scratch is the one that can be trusted with a file a test
 	// reads from outside its package (mutate.Cache says why).
-	cacheDir := fs.String("cache", "", "a directory keeping the edits a test refused, so a run over the same code asks only about the rest; empty for none")
+	cacheDir := fs.String("cache", "", "a directory keeping the edits refused, except those stopped for their time, so a run over the same code asks only about the rest; empty for none")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -117,10 +117,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		t.Killed += len(known)
 	}
 	reportCosts(stdout, time.Since(started))
-	return reportOutcome(stdout, stderr, t)
-}
-
-func reportOutcome(stdout, stderr io.Writer, t mutate.Tally) int {
 	survived := t.Survived
 	_, _ = fmt.Fprintf(stdout, "mutate: %d refused, %d survived, %d did not build, %d in packages with no tests\n",
 		t.Killed, len(survived), t.Unbuildable, t.Untested)
@@ -134,15 +130,9 @@ func reportOutcome(stdout, stderr io.Writer, t mutate.Tally) int {
 		sort.Strings(packages)
 		_, _ = fmt.Fprintf(stdout, "  no tests in: %s\n", strings.Join(packages, ", "))
 	}
-	if t.Inconclusive > 0 {
-		_, _ = fmt.Fprintf(stderr, "mutate: %d inconclusive edit(s): the marked builds or tests could not finish within their limits.\n", t.Inconclusive)
-	}
-	if len(survived) == 0 && t.Inconclusive == 0 {
+	if len(survived) == 0 {
 		_, _ = fmt.Fprintln(stdout, "OK: every change this broke, a test refused.")
 		return 0
-	}
-	if len(survived) == 0 {
-		return 2
 	}
 	_, _ = fmt.Fprintln(stdout, "\nEach line above marked SURVIVED is code whose behaviour no test holds, in its package or in the ones importing it:")
 	for _, m := range survived {
@@ -152,9 +142,6 @@ func reportOutcome(stdout, stderr io.Writer, t mutate.Tally) int {
 		"when the edit changes nothing a caller can see - or, for a function only a lane this run does not "+
 		"run can reach (root, KVM, a cloud account), `mutate-lane: <TestName>` in its doc comment, naming "+
 		"the lane's test that holds it.")
-	if t.Inconclusive > 0 {
-		return 2
-	}
 	return 1
 }
 

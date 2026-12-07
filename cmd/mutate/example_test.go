@@ -85,22 +85,18 @@ func TestAResourceLimitCannotPassTheGate(t *testing.T) {
 		t.Skip("requires Linux process accounting")
 	}
 	repo := t.TempDir()
-	files := map[string]string{
-		"go.mod":           "module example.com/budget\n\ngo 1.24\n",
-		"choice/choice.go": "package choice\n\nfunc Ready() int { return 0 }\n",
-		"client/client_test.go": `package client
+	const memoryTest = `package %s
 
 import (
 	"os"
 	"runtime"
 	"testing"
 	"time"
-
-	"example.com/budget/choice"
+	%s
 )
 
 func TestClientFinishes(t *testing.T) {
-	if os.Getenv("MUTATE_FIXTURE_LARGE_BASELINE") != "" || choice.Ready() != 1 {
+	if os.Getenv("MUTATE_FIXTURE_LARGE_BASELINE") == "%s" || %s != 1 {
 		pages := make([]byte, 192<<20)
 		for offset := 0; offset < len(pages); offset += os.Getpagesize() {
 			pages[offset] = 1
@@ -109,7 +105,11 @@ func TestClientFinishes(t *testing.T) {
 		runtime.KeepAlive(pages)
 	}
 }
-`,
+`
+	files := map[string]string{
+		"go.mod":                "module example.com/budget\n\ngo 1.24\n",
+		"choice/choice.go":      "package choice\n\nfunc Ready() int64 { return 0 }\n",
+		"client/client_test.go": fmt.Sprintf(memoryTest, "client", `"example.com/budget/choice"`, "client", "choice.Ready()"),
 	}
 	for path, content := range files {
 		file := filepath.Join(repo, path)
@@ -120,11 +120,11 @@ func TestClientFinishes(t *testing.T) {
 	gittest.Run(t, repo, "add", ".")
 	gittest.Run(t, repo, "commit", "-qm", "baseline")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "choice/choice.go"),
-		[]byte("package choice\n\nfunc Ready() int { return 1 }\n"), 0o600))
+		[]byte("package choice\n\nfunc Ready() int64 { return 1 }\n"), 0o600))
 
 	args := []string{"-base", "HEAD", "-j", "1", "-max", "1", "-cache", t.TempDir()}
 	t.Run("the baseline cannot finish", func(t *testing.T) {
-		t.Setenv("MUTATE_FIXTURE_LARGE_BASELINE", "1")
+		t.Setenv("MUTATE_FIXTURE_LARGE_BASELINE", "client")
 		status, out, stderr := mutateIn(t, repo, append(slices.Clone(args), "-mem", "0.125")...)
 		assert.Equal(t, 2, status, "%s\n%s", out, stderr)
 		assert.Contains(t, stderr, "baseline for ./client is inconclusive")
@@ -135,14 +135,26 @@ func TestClientFinishes(t *testing.T) {
 		status, out, stderr := mutateIn(t, repo, append(slices.Clone(args), "-mem", "0.125")...)
 		assert.Equal(t, 2, status, "%s\n%s", out, stderr)
 		assert.Contains(t, out, "INCONCLUSIVE")
-		assert.Contains(t, out, "0 refused")
+		assert.NotContains(t, out, "  refused   ")
 		assert.Contains(t, out, "memory limit")
+		assert.Contains(t, stderr, "1 inconclusive edit")
 	})
 	t.Run("the test can finish", func(t *testing.T) {
 		status, out, stderr := mutateIn(t, repo, append(slices.Clone(args), "-mem", "0.5")...)
 		assert.Equal(t, 1, status, "%s\n%s", out, stderr)
 		assert.Contains(t, out, "SURVIVED")
 	})
+	t.Run("coverage cannot finish", func(t *testing.T) {
+		t.Setenv("MUTATE_FIXTURE_LARGE_BASELINE", "choice")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "choice/choice_test.go"),
+			[]byte(fmt.Sprintf(memoryTest, "choice", "", "choice", "Ready()")), 0o600))
+		status, out, stderr := mutateIn(t, repo, append(slices.Clone(args), "-mem", "0.125")...)
+		assert.Equal(t, 2, status, "%s\n%s", out, stderr)
+		assert.Contains(t, stderr, "coverage baseline is inconclusive")
+		assert.Contains(t, stderr, "TestClientFinishes")
+		assert.NotContains(t, out, "  INCONCLUSIVE  ")
+	})
+
 }
 
 // A change with nothing to break passes, and says why, rather than reading as a run that asked.

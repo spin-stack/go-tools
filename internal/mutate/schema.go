@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -264,17 +263,13 @@ func Schemata(ctx context.Context, dir string, ms []Mutation, work string) (*Sch
 		}
 		build.Dir = dir
 		workIn(build, work)
-		out, err := boundedBuild("schema: build the package's tests", build)
+		out, err := combined("schema: build the package's tests", build)
 		if err == nil {
 			s.Overlay, s.Binary = overlay, bin
 			return s, nil
 		}
 		// A build the cancellation killed names no edit, and would move them all to Alone.
 		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		var stop resourceError
-		if errors.As(err, &stop) {
 			return nil, err
 		}
 		refused := refusedBy(string(out), s.Built)
@@ -397,7 +392,7 @@ func ImporterBinary(ctx context.Context, importer, overlay, out string) (string,
 	build := exec.CommandContext(ctx, "go", "test", "-c", "-vet=off", "-overlay", overlay, "-o", out, importer)
 	build.Dir = root
 	workIn(build, filepath.Dir(out))
-	if said, err := boundedBuild("schema: build an importer's tests", build); err != nil {
+	if said, err := combined("schema: build an importer's tests", build); err != nil {
 		return "", "", fmt.Errorf("mutate: building %s's tests with the schema: %w: %s", importer, err, said)
 	}
 	if _, err := os.Stat(out); err != nil {

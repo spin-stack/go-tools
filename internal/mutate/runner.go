@@ -20,10 +20,11 @@ import (
 // Tally is what the tests did about every mutation.
 type Tally struct {
 	Survived []Mutation
-	// Refused are the mutations a test failed, which a cache can keep.
-	Refused                                     []Mutation
-	Killed, Unbuildable, Untested, Inconclusive int
-	UntestedPackages                            map[string]bool
+	// Refused are completed test failures, which the cache may keep.
+	Refused                       []Mutation
+	Inconclusive                  []Mutation
+	Killed, Unbuildable, Untested int
+	UntestedPackages              map[string]bool
 	// Wrote are the files the tests left, changed or removed where they ran, by their paths in
 	// the source, which none of them was written to (Tree).
 	Wrote []string
@@ -59,18 +60,21 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 	// measuring ten tests each were a hundred test processes and as many PostgreSQL containers.
 	// Each slot is a tree of its own (Tree), which the process holding it runs in.
 	slots := Slots(filepath.Join(work, "trees"), max(jobs, 1)) // mutate-exempt: how many run at once, not what they say
-	// Serialize schema builds, which can compile many packages for one test binary.
+	// Builds are what cost: go parallelises one across the machine already, so they go one at a
+	// time, beside the test processes.
 	b := &builds{sem: make(chan struct{}, 1), work: work, bins: map[string]*importerBinary{}}
 	unbroken := NewUnbroken()
 	covers := &coverages{by: map[string]*coverage{}, timeout: timeout, slots: slots, unbroken: unbroken}
 	byDir, dirs := byPackage(chosen)
-	baselines := &importerBaselines{by: map[string]*importerBaseline{}, slots: slots, ceiling: ceiling, unbroken: unbroken}
+	if broken, err := brokenImporters(ctx, dirs, importers, ceiling, slots, unbroken); err != nil {
+		return Tally{Broken: broken}, err
+	}
 	results := make(chan result)
 	var wg sync.WaitGroup
 	for i, dir := range dirs {
 		wg.Go(func() {
 			p := pkgRun{dir: dir, work: filepath.Join(work, strconv.Itoa(i)), timeout: timeout, ceiling: ceiling,
-				unbroken: unbroken, slots: slots, builds: b, baselines: baselines, importers: importers[filepath.ToSlash(dir)], results: results, out: w}
+				unbroken: unbroken, slots: slots, builds: b, importers: importers[filepath.ToSlash(dir)], results: results, out: w}
 			p.run(ctx, byDir[dir], covers)
 		})
 	}
@@ -106,9 +110,6 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 			}
 		}
 	}
-	for _, baseline := range baselines.by {
-		t.Broken = append(t.Broken, baseline.broken...)
-	}
 	slices.Sort(t.Broken)
 	if ctx.Err() != nil {
 		return t, stoppedEarly(ctx)
@@ -121,6 +122,9 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 			"Each failed in this run's copy of the module, as said above: fix it so that it passes there",
 			len(t.Broken), strings.Join(t.Broken, ", "))
 	}
+	if len(t.Inconclusive) != 0 && firstErr == nil {
+		firstErr = fmt.Errorf("mutate: %d inconclusive edit(s) hit a build or test limit", len(t.Inconclusive))
+	}
 	return t, firstErr
 }
 
@@ -132,7 +136,7 @@ func (t *Tally) count(m Mutation, a Answer, w io.Writer) {
 		t.Refused = append(t.Refused, m)
 		_, _ = fmt.Fprintf(w, "  refused   %s\n", m)
 	case Exceeded, TimedOut:
-		t.Inconclusive++
+		t.Inconclusive = append(t.Inconclusive, m)
 		_, _ = fmt.Fprintf(w, "  INCONCLUSIVE  %s%s\n", m, stoppedBy(a))
 	case Unbuildable:
 		t.Unbuildable++
@@ -146,11 +150,11 @@ func (t *Tally) count(m Mutation, a Answer, w io.Writer) {
 	}
 }
 
-// stoppedBy names the stage and limit that prevented a verdict.
+// stoppedBy is the reason a build or test run could not finish.
 func stoppedBy(a Answer) string {
 	switch {
 	case a.Outcome == Exceeded:
-		return fmt.Sprintf(" (%s stopped at %s)", a.Phase, a.Stop)
+		return fmt.Sprintf(" (stopped at %s)", a.Resource)
 	case a.Outcome != TimedOut:
 		return ""
 	case a.RanPast != "":
@@ -174,74 +178,81 @@ func byPackage(chosen []Mutation) (map[string][]Mutation, []string) {
 	return byDir, dirs
 }
 
-// importerBaselines checks an importer on unmodified code only when a mutation reaches it.
-type importerBaselines struct {
-	mu       sync.Mutex
-	by       map[string]*importerBaseline
-	slots    chan *Tree
-	ceiling  time.Duration
-	unbroken *Unbroken
-}
-
-type importerBaseline struct {
-	once     sync.Once
-	hasTests bool
-	broken   []string
-	err      error
-}
-
-func (b *importerBaselines) check(ctx context.Context, pkg, dir string) (bool, error) {
-	dir = absDir(dir)
-	b.mu.Lock()
-	base := b.by[dir]
-	if base == nil {
-		base = &importerBaseline{}
-		b.by[dir] = base
+// brokenImporters runs the tests of every importer of dirs once, on the code as it is, each in one
+// of slots' trees, and fails naming each test that fails as "<importer>: <test>", sorted. How long
+// each took is what an edit's run of them is allowed a multiple of (Unbroken). A package's own tests
+// are measured that way (Cover), and one that fails is asked about no edit; an importer's are
+// asked whole, so one that fails regardless refuses every edit asked of it, and the run reports
+// none survived. One that does not build asks nothing either way, and is not named.
+func brokenImporters(ctx context.Context, dirs []string, importers map[string][]string, ceiling time.Duration, slots chan *Tree, unbroken *Unbroken) ([]string, error) {
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		for _, importer := range importers[filepath.ToSlash(dir)] {
+			seen[importer] = true
+		}
 	}
-	b.mu.Unlock()
-	base.once.Do(func() {
-		root, err := moduleRoot(".")
-		if err != nil {
-			base.err = err
-			return
-		}
-		rel, err := filepath.Rel(root, dir)
-		if err != nil {
-			base.err = err
-			return
-		}
-		importer := "./" + filepath.ToSlash(rel)
-		tree := <-b.slots
-		defer func() { b.slots <- tree }()
-		var said strings.Builder
-		answer, err := runPackage(ctx, tree, pkg, dir, root, "an importer's tests, unbroken",
-			nil, Allowance{Run: b.ceiling}, "", &said)
-		if err != nil {
-			base.err = err
-			return
-		}
-		switch answer.Outcome {
-		case Survived:
-			base.hasTests = answer.Took > 0
-			b.unbroken.recordWhole(dir, answer.Took, testTimes(answer.Said))
-		case Exceeded, TimedOut:
-			base.err = fmt.Errorf("mutate: baseline for %s is inconclusive%s", importer, stoppedBy(answer))
-		case Unbuildable:
-			base.err = fmt.Errorf("mutate: cannot build the baseline for %s: %s", importer, tail([]byte(said.String()), 20))
-		case Killed:
-			failed := failedTests(answer.Said)
+	if len(seen) == 0 {
+		return nil, nil
+	}
+	root, err := moduleRoot(".")
+	if err != nil {
+		return nil, err
+	}
+	var (
+		mu       sync.Mutex
+		broken   []string
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	for importer := range seen {
+		wg.Go(func() {
+			tree := <-slots
+			defer func() { slots <- tree }()
+			var said strings.Builder
+			answer, err := runPackage(ctx, tree, importer, filepath.Join(root, importer), root, "an importer's tests, unbroken",
+				nil, Allowance{Run: ceiling}, "", &said)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				firstErr = cmp.Or(firstErr, err)
+				return
+			}
+			switch answer.Outcome {
+			case Survived:
+				unbroken.recordWhole(filepath.Join(root, importer), answer.Took)
+				unbroken.recordTests(filepath.Join(root, importer), testTimes(answer.Said))
+				return
+			case Unbuildable:
+				return
+			case Exceeded, TimedOut:
+				firstErr = cmp.Or(firstErr, fmt.Errorf("mutate: baseline for %s is inconclusive%s", importer, stoppedBy(answer)))
+				return
+			}
+			// mutate-exempt: how much of the failure is shown, not whether it is.
+			fmt.Fprintf(os.Stderr, "  (%s fails with nothing broken:)\n%s\n", importer, tail([]byte(said.String()), 20))
+			failed := failedTests(said.String())
 			if len(failed) == 0 {
 				failed = []string{"its test binary, which named no test"}
 			}
 			for _, test := range failed {
-				base.broken = append(base.broken, importer+": "+test)
+				broken = append(broken, importer+": "+test)
 			}
-			// mutate-exempt: how much of the failure is shown, not whether it is.
-			fmt.Fprintf(os.Stderr, "  (%s fails with nothing broken:)\n%s\n", importer, tail([]byte(said.String()), 20))
-			base.err = fmt.Errorf("mutate: importer tests fail with nothing broken: %s", strings.Join(base.broken, ", "))
-		}
-	})
-	return base.hasTests, base.err
+		})
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, stoppedEarly(ctx)
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if len(broken) == 0 {
+		return nil, nil
+	}
+	slices.Sort(broken)
+	return broken, fmt.Errorf("mutate: %d importer test(s) fail with nothing broken, so they would refuse every edit "+
+		"asked of them: %s. Each failed in this run's copy of the module, as said above: fix it so that it passes there",
+		len(broken), strings.Join(broken, ", "))
 }
 
 // failedTests is the top-level tests a test binary's -test.v output says failed, in order.
@@ -263,7 +274,6 @@ type pkgRun struct {
 	// multiple of.
 	ceiling   time.Duration
 	unbroken  *Unbroken
-	baselines *importerBaselines
 	slots     chan *Tree
 	builds    *builds
 	importers []string
@@ -274,18 +284,9 @@ type pkgRun struct {
 // run builds the package's schema and puts each mutation in it to the binary, and each it could
 // not build to the tests alone, all side by side within the slots.
 func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
-	tree := <-p.slots
 	p.builds.sem <- struct{}{}
 	s, err := Schemata(ctx, p.dir, ms, filepath.Join(p.work, "schema"))
 	<-p.builds.sem
-	p.slots <- tree
-	var stop resourceError
-	if errors.As(err, &stop) {
-		for _, m := range ms {
-			p.results <- result{m: m, answer: Answer{Outcome: Exceeded, Phase: "schema build", Stop: stop}}
-		}
-		return
-	}
 	if ctx.Err() != nil {
 		for _, m := range ms {
 			p.results <- result{m: m, err: ctx.Err()}
@@ -299,7 +300,7 @@ func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
 	_, _ = fmt.Fprintf(p.out, "  %s: %d edit(s) in one binary, %d built alone\n", p.dir, len(s.Built), len(s.Alone))
 	// The package as it is says which tests reach a line: the schema moves none.
 	var c *Coverage
-	if len(s.Built) > 0 && s.Binary != "" { // mutate-exempt: with no edit built, only one built alone reads it, and measures it itself
+	if s.Binary != "" || len(s.Alone) > 0 {
 		var err error
 		c, err = covers.of(ctx, p.dir)
 		if err != nil {
@@ -318,15 +319,10 @@ func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
 	}
 	for i, m := range s.Alone {
 		wg.Go(func() {
-			// Measured before a slot is taken: the measuring takes slots of its own, and holding
-			// one while waiting on the others is how a budget of one never finishes.
-			reaching, err := covers.of(ctx, p.dir)
-			if err != nil {
-				p.results <- result{m: m, err: err}
-				return
-			}
+			tree := <-p.slots
+			defer func() { p.slots <- tree }()
 			answer, err := runAlone(ctx, m, filepath.Join(p.work, "alone-"+strconv.Itoa(i)),
-				Asked{Timeout: p.timeout, Unbroken: p.unbroken, Importers: p.importers, slots: p.slots, baselines: p.baselines}, reaching, p.out)
+				Asked{Timeout: p.timeout, Unbroken: p.unbroken, Importers: p.importers, Tree: tree}, c, p.out)
 			p.results <- stopped(ctx, result{m: m, answer: answer, err: err})
 		})
 	}
@@ -371,20 +367,7 @@ func (p pkgRun) built(ctx context.Context, m Mutation, s *Schema, c *Coverage) (
 		}
 	}
 	for _, importer := range p.importers {
-		hasTests, err := p.baselines.check(ctx, importer, importer)
-		if err != nil {
-			return Answer{}, err
-		}
-		if !hasTests {
-			continue
-		}
-		tree := <-p.slots
-		bin, dir, err := p.builds.importer(ctx, p.dir, importer, s.Overlay)
-		p.slots <- tree
-		var stop resourceError
-		if errors.As(err, &stop) {
-			return Answer{Outcome: Exceeded, Phase: "schema build for " + importer, Stop: stop}, nil
-		}
+		bin, dir := p.builds.importer(ctx, p.dir, importer, s.Overlay)
 		if bin == "" {
 			continue
 		}
@@ -395,7 +378,7 @@ func (p pkgRun) built(ctx context.Context, m Mutation, s *Schema, c *Coverage) (
 	return Answer{Outcome: Survived}, nil
 }
 
-// builds serializes schema builds and keeps each schema's importer binary.
+// builds is the run's one build at a time, and the importers' binaries it made, each once.
 type builds struct {
 	sem  chan struct{}
 	work string
@@ -406,30 +389,30 @@ type builds struct {
 type importerBinary struct {
 	once     sync.Once
 	bin, dir string
-	err      error
-	path     string
 }
 
 // importer is importer's test binary with the schema of the package in dir, and the directory it
 // runs in; an empty binary where it has no tests or would not build, which asks it nothing.
-func (b *builds) importer(ctx context.Context, dir, importer, overlay string) (string, string, error) {
+func (b *builds) importer(ctx context.Context, dir, importer, overlay string) (string, string) {
 	key := dir + " " + importer
 	b.mu.Lock()
 	ib := b.bins[key]
 	if ib == nil {
-		ib = &importerBinary{path: filepath.Join(b.work, "importer-"+strconv.Itoa(len(b.bins))+".test")}
+		ib = &importerBinary{}
 		b.bins[key] = ib
 	}
+	n := len(b.bins)
 	b.mu.Unlock()
 	ib.once.Do(func() {
 		b.sem <- struct{}{}
 		defer func() { <-b.sem }()
-		ib.bin, ib.dir, ib.err = ImporterBinary(ctx, importer, overlay, ib.path)
-		if ib.err != nil { // mutate-exempt: what is said on stderr; the caller gets the same error
-			fmt.Fprintf(os.Stderr, "  (%v)\n", ib.err)
+		var err error
+		ib.bin, ib.dir, err = ImporterBinary(ctx, importer, overlay, filepath.Join(b.work, "importer-"+strconv.Itoa(n)+".test"))
+		if err != nil { // mutate-exempt: what is said on stderr; an importer with no binary asks nothing either way
+			fmt.Fprintf(os.Stderr, "  (%v)\n", err)
 		}
 	})
-	return ib.bin, ib.dir, ib.err
+	return ib.bin, ib.dir
 }
 
 // runAlone builds the mutation in through an overlay under dir, and asks it as asked says, of the
@@ -484,9 +467,9 @@ func (cs *coverages) of(ctx context.Context, dir string) (*Coverage, error) {
 	cs.mu.Unlock()
 	c.once.Do(func() {
 		measured, err := Cover(ctx, dir, cs.timeout, cs.slots)
-		var stop resourceError
-		if errors.As(err, &stop) {
-			c.err = err
+		var resource resourceError
+		if errors.As(err, &resource) {
+			c.err = fmt.Errorf("mutate: coverage baseline is inconclusive: %w", err)
 			return
 		}
 		if err != nil { // mutate-exempt: what is said on stderr; the coverage is nil either way
