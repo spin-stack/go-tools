@@ -58,6 +58,14 @@ judge; a helper's sleep is the helper's, one line to fix however many tests call
 Tests behind the `integration` and `e2e` build tags are analyzed too: a test in another lane is
 held like any other.
 
+## The cache
+
+Go runs the analyzer per package and stores its raw diagnostics in `GOCACHE`. A repeat run
+can reuse those diagnostics while the package, its build inputs and the analyzer stay the same.
+CI runners can share them through the same Go build cache they already restore. The allowlist
+is read for every invocation, so an exemption can be added or removed without invalidating
+package results.
+
 ## Exceptions are a ratchet
 
 Some findings are kept on purpose, for example a test that only checks that something compiles.

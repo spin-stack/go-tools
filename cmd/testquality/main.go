@@ -11,10 +11,12 @@ import (
 	"sort"
 
 	"github.com/spin-stack/go-tools/internal/allow"
+	"github.com/spin-stack/go-tools/internal/interrupt"
 	"github.com/spin-stack/go-tools/internal/testquality"
 )
 
 func main() {
+	testquality.VetWorker()
 	allowPath := flag.String("allow", "", "file of allowed exemptions, one key per line with the reason")
 	flag.Parse()
 
@@ -29,7 +31,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	findings, err := testquality.Findings(patterns...)
+	findings, err := testquality.Findings(interrupt.Context(), patterns...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(2)
