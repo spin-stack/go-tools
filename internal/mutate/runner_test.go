@@ -125,13 +125,13 @@ func TestATestThatAlwaysFailsRefusesNothing(t *testing.T) {
 
 // An importer's test that fails with nothing broken would refuse every edit asked of it, and the
 // run would report none survived: an always-failing test in spin-stack/machine#418 gave
-// "0 survived" on every run, all of them invalid. Each importer's tests are run once on the code
-// as it is before any edit, and the run refuses to start, naming the test.
-func TestAnImporterTestThatAlwaysFailsStopsTheRunBeforeAnyEdit(t *testing.T) {
+// "0 survived" on every run, all of them invalid. The first edit that reaches an importer
+// checks its original tests and the run names any test already failing.
+func TestAnImporterTestThatAlwaysFailsRefusesNothing(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
 		"go.mod":          "module example.com/importerbroken\n\ngo 1.24\n",
-		"lib/lib.go":      "package lib\n\nfunc Double(n int) int {\n\treturn n + n\n}\n",
+		"lib/lib.go":      "package lib\n\nfunc Double(n int) int {\n\treturn n + n\n}\n\nfunc Wide() int64 {\n\treturn 5\n}\n",
 		"lib/lib_test.go": "package lib\n\nimport \"testing\"\n\nfunc TestRuns(t *testing.T) {\n\t_ = Double(2)\n}\n",
 		"use/use.go":      "package use\n\nimport \"example.com/importerbroken/lib\"\n\nfunc Four() int { return lib.Double(2) }\n",
 		"use/use_test.go": "package use\n\nimport \"testing\"\n\nfunc TestFour(t *testing.T) {\n\t_ = Four()\n}\n\n" +
@@ -141,7 +141,7 @@ func TestAnImporterTestThatAlwaysFailsStopsTheRunBeforeAnyEdit(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
 	}
 	t.Chdir(dir)
-	plan, err := mutate.Plan(filepath.Join("lib", "lib.go"), map[int]bool{4: true})
+	plan, err := mutate.Plan(filepath.Join("lib", "lib.go"), map[int]bool{4: true, 8: true})
 	require.NoError(t, err)
 	require.NotEmpty(t, plan)
 	for i := range plan {
@@ -149,11 +149,28 @@ func TestAnImporterTestThatAlwaysFailsStopsTheRunBeforeAnyEdit(t *testing.T) {
 	}
 	var said strings.Builder
 	tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use"}}, "2m", 2, &said)
-	require.Error(t, err, "a run whose importer has a test that fails with nothing broken started: %s", said.String())
+	require.Error(t, err, "a run reached an importer with a broken baseline: %s", said.String())
 	assert.Contains(t, err.Error(), "./use: TestBroken")
 	assert.Equal(t, []string{"./use: TestBroken"}, tally.Broken)
 	assert.Zero(t, tally.Killed, "an edit was asked, and refused by a test broken regardless: %s", said.String())
-	assert.NotContains(t, said.String(), "refused", "an edit was asked before the importers were: %s", said.String())
+	assert.Empty(t, tally.Survived, "neither the schema nor the standalone edit has a verdict")
+	assert.NotContains(t, said.String(), "refused")
+
+	// The same edits never reach the broken importer when their own tests refuse them.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "lib", "lib_test.go"), []byte(`package lib
+import "testing"
+func TestValues(t *testing.T) {
+	if Double(2) != 4 || Wide() != 5 {
+		t.Fatal("a value changed")
+	}
+}
+`), 0o600))
+	for _, jobs := range []int{1, 2} {
+		tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use"}}, "2m", jobs, &said)
+		require.NoError(t, err)
+		assert.Empty(t, tally.Broken)
+		assert.Len(t, tally.Refused, len(plan))
+	}
 }
 
 // A package with no tests of its own is asked through the packages that import it, each built
@@ -186,8 +203,18 @@ func TestAPackageWithNoTestsIsAskedThroughItsImporters(t *testing.T) {
 	require.Positive(t, half)
 
 	var said strings.Builder
+	baselineRuns := func() int {
+		for _, cost := range mutate.Costs() {
+			if cost.What == "alone: run an importer's tests, unbroken" {
+				return cost.N
+			}
+		}
+		return 0
+	}
+	before := baselineRuns()
 	tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use", "./also"}}, "2m", 2, &said)
 	require.NoError(t, err)
+	assert.Equal(t, 1, baselineRuns()-before, "every edit shares the same importer baseline")
 	assert.Equal(t, double, tally.Killed, "Double's edits refused by the importer: %s", said.String())
 	assert.Len(t, tally.Survived, half, "Half's edits, which no importer's test reaches: %s", said.String())
 	assert.Zero(t, tally.Untested, "a package whose importers have tests was said untested")

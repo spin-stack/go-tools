@@ -848,6 +848,8 @@ type Asked struct {
 	// Tree is where the tests run, the caller's to hold for the call; nil is one of the call's
 	// own. Never the package's own directory (Tree says why).
 	Tree *Tree
+
+	baselines *importerBaselines
 }
 
 // Run builds the tests of the package the mutated file belongs to where its sources are, and runs
@@ -882,17 +884,18 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 	// The package's own tests are named from its directory; its importers, from the module's
 	// root, from where this runs.
 	type testRun struct {
-		dir  string
-		pkgs []string
-		only []string
-		what string // what its processes are counted under
+		dir       string
+		pkgs      []string
+		only      []string
+		what      string // what its processes are counted under
+		baselines *importerBaselines
 	}
 	var runs []testRun
 	if tests && (a.Reaching == nil || len(a.Reaching) > 0) {
 		runs = append(runs, testRun{dir: dir, pkgs: []string{"."}, only: a.Reaching, what: "the package's tests"})
 	}
 	if len(a.Importers) > 0 {
-		runs = append(runs, testRun{pkgs: a.Importers, what: "the importers' tests"})
+		runs = append(runs, testRun{pkgs: a.Importers, what: "the importers' tests", baselines: a.baselines})
 	}
 	var said strings.Builder
 	for _, set := range runs {
@@ -904,7 +907,18 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		}
 		for line := range strings.SplitSeq(strings.TrimSpace(string(listed)), "\n") {
 			path, pkgDir, _ := strings.Cut(line, " ")
-			answer, err := runPackage(ctx, tree, path, pkgDir, set.dir, set.what, set.only, a.Unbroken.allowance(pkgDir, set.only, ceiling), a.Overlay, &said)
+			unbroken := a.Unbroken
+			if set.baselines != nil {
+				baseline := set.baselines.check(ctx, tree, pkgDir)
+				if baseline.err != nil {
+					return Answer{Said: said.String()}, baseline.err
+				}
+				if !baseline.usable {
+					continue
+				}
+				unbroken = set.baselines.unbroken
+			}
+			answer, err := runPackage(ctx, tree, path, pkgDir, set.dir, set.what, set.only, unbroken.allowance(pkgDir, set.only, ceiling), a.Overlay, &said)
 			if err != nil || answer.Outcome != Survived {
 				answer.Said = said.String()
 				return answer, err

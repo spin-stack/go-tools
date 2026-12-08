@@ -33,7 +33,7 @@ var margin = 10 * time.Second
 
 // Unbroken is how long tests took with nothing broken, by the absolute directory of their package:
 // each test - a package's own each alone (Cover), an importer's as its run said - and an importer's
-// tests together (brokenImporters). Measured before any edit of the package is asked.
+// tests together (importerBaselines). Measured before asking the package about an edit.
 type Unbroken struct {
 	mu    sync.Mutex
 	tests map[string]map[string]time.Duration

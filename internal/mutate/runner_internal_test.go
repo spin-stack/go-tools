@@ -10,6 +10,28 @@ import (
 	"time"
 )
 
+func TestAnEditWithoutImportersDoesNotAskTheCurrentPackage(t *testing.T) {
+	bin := t.TempDir()
+	const goList = `#!/bin/sh
+case "$2" in
+  -f) ;;
+  *) echo 'go must only list the target package' >&2; exit 1 ;;
+esac
+case "$3" in
+  *TestGoFiles*) echo tests ;;
+  *) echo 'go list would discover the current package' >&2; exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(goList), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	answer, err := Run(t.Context(), Mutation{File: filepath.Join(t.TempDir(), "package.go")}, Asked{Timeout: "1m", Reaching: []string{}})
+	if err != nil || answer.Outcome != Survived {
+		t.Fatalf("a run with no applicable tests asked another package: %+v, %v", answer, err)
+	}
+}
+
 // An edit in a package whose coverage could not be measured is asked of every test, not of none:
 // no coverage is not knowing which tests reach the line, and a test that reaches nothing is only
 // what a measurement says.
