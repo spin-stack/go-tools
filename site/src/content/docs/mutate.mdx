@@ -130,8 +130,9 @@ whole module once per edit. `mutate` avoids most of that:
    child writes what it ran to a `GOCOVERDIR` beside the test's profile.
 
 5. **Through the importers.** When the package's own tests let an edit through, `mutate` asks
-   the packages that import it directly. A package with neither tests nor importers is reported
-   as untested.
+   the packages that import it directly. The first edit that reaches an importer runs its
+   unedited tests once and shares that result with other edits. A package with neither tests
+   nor importers is reported as untested.
 
 </Steps>
 
