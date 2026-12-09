@@ -90,9 +90,7 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 	build := exec.CommandContext(ctx, "go", "test", "-c", "-cover", "-covermode=set", "-o", bin, ".")
 	build.Dir = dir
 	workIn(build, work)
-	tree := <-slots
-	out, err := combined("cover: build the package's tests", build)
-	slots <- tree
+	out, err := compile("cover: build the package's tests", build)
 	if err != nil {
 		return nil, fmt.Errorf("mutate: building %s's tests with coverage: %w: %s", dir, err, out)
 	}
