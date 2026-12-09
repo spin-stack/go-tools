@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -302,7 +303,6 @@ func (c *treeCopy) put(rel string) error {
 	}
 	info, err := os.Lstat(src)
 	if errors.Is(err, fs.ErrNotExist) {
-		// Tracked and since deleted, or gone while the run went on: the copy has it no more.
 		delete(c.files, rel)
 		return nil
 	}
@@ -325,7 +325,7 @@ func (c *treeCopy) put(rel string) error {
 			return err
 		}
 	default:
-		return nil // a socket or a device: nothing a test reads as a file
+		return nil
 	}
 	if f.link != "" {
 		if err := os.Symlink(f.link, dst); err != nil {
@@ -342,14 +342,23 @@ func (c *treeCopy) put(rel string) error {
 // copyFile copies src to dst with its mode and its modification time, which is in the past, so
 // any write after is seen by the time alone; the stat it answers is the copy's.
 func copyFile(src, dst string, info fs.FileInfo) (treeFile, error) {
-	body, err := os.ReadFile(src) //nolint:gosec // a file of the module being copied
+	in, err := os.Open(src) //nolint:gosec
 	if err != nil {
 		return treeFile{}, err
 	}
-	if err := os.WriteFile(dst, body, info.Mode().Perm()); err != nil {
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
 		return treeFile{}, err
 	}
-	// WriteFile's mode is under the umask; the copy's is the source's.
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return treeFile{}, err
+	}
+	if err := out.Close(); err != nil {
+		return treeFile{}, err
+	}
 	if err := os.Chmod(dst, info.Mode().Perm()); err != nil {
 		return treeFile{}, err
 	}
