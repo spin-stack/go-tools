@@ -49,8 +49,8 @@ func TestAProcessIsReadFromItsStat(t *testing.T) {
 	}
 }
 
-// Every job is held to its share of the memory free when the run starts, or to what it is given;
-// a negative is no bound.
+// Every job is held to its share of the memory free when the run starts, the build beside them
+// taking one share more, or to what it is given; a negative is no bound.
 func TestEachJobIsHeldToItsShareOfTheMemory(t *testing.T) {
 	t.Cleanup(func() { testProcs, memLimit = 0, 0 })
 	free := available()
@@ -58,8 +58,9 @@ func TestEachJobIsHeldToItsShareOfTheMemory(t *testing.T) {
 		t.Skip("no /proc/meminfo: there is no share to take")
 	}
 	Share(1, 0)
-	// What is free moves while this runs; a tenth is far from half.
-	if diff := memLimit - free; diff < -free/10 || diff > free/10 {
+	// One job and the build beside it: half each. What is free moves while this runs; a tenth of
+	// it is far from the other half.
+	if diff := memLimit - free/2; diff < -free/10 || diff > free/10 {
 		t.Errorf("one job is held to %s, with %s free", gib(memLimit), gib(free))
 	}
 	Share(3, 5<<30)
@@ -186,5 +187,55 @@ func TestAProcessIsAnsweredOnceItEndsWhatItLeftRunning(t *testing.T) {
 	}
 	if took := time.Since(started); err != nil || string(out) != "done\n" || took > 10*time.Second {
 		t.Errorf("answered %q, %v after %s, waiting on what it left", out, err, took)
+	}
+}
+
+// What a run may take is no more than any cgroup above it has left under its memory.max: a slice
+// held to 80% of the machine is the bound of every scope in it, which has none of its own.
+func TestARunTakesNoMoreThanItsCgroupsLeave(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, name, body string) {
+		t.Helper()
+		dir := filepath.Join(root, rel)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("gate.slice", "memory.max", "1000")
+	write("gate.slice", "memory.current", "300")
+	write("gate.slice/run.scope", "memory.max", "max")
+	write("gate.slice/run.scope", "memory.current", "100")
+	write("gate.slice/capped.scope", "memory.max", "800")
+	write("gate.slice/capped.scope", "memory.current", "0")
+	write("big.slice", "memory.max", "5000")
+	write("big.slice", "memory.current", "0")
+	write("big.slice/tight.scope", "memory.max", "400")
+	write("big.slice/tight.scope", "memory.current", "150")
+	write("over.slice", "memory.max", "100")
+	write("over.slice", "memory.current", "150")
+	write("free.slice", "memory.max", "max")
+	write("free.slice", "memory.current", "10")
+
+	for _, c := range []struct {
+		self string
+		left int64
+		ok   bool
+	}{
+		{"0::/gate.slice/run.scope\n", 700, true},    // the slice's limit holds the scope that has none
+		{"0::/gate.slice/capped.scope\n", 700, true}, // a slice with less left than its scope's own limit
+		{"0::/gate.slice\n1:memory:/x\n", 0, false},  // more than one hierarchy: not read
+		{"0::/big.slice/tight.scope\n", 250, true},   // the least of every level
+		{"0::/over.slice\n", 0, true},                // past its limit, as the kernel lets it be a moment: nothing left
+		{"0::/free.slice\n", 0, false},               // max is no limit
+		{"0::/gone.scope\n", 0, false},               // nothing to read
+		{"1:memory:/x\n0::/gate.slice\n", 0, false},  // cgroup v1 or a hybrid: not read
+	} {
+		left, ok := cgroupLeft(root, []byte(c.self))
+		if left != c.left || ok != c.ok {
+			t.Errorf("%q: %d, %v; want %d, %v", c.self, left, ok, c.left, c.ok)
+		}
 	}
 }

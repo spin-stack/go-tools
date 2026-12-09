@@ -60,9 +60,8 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 	// measuring ten tests each were a hundred test processes and as many PostgreSQL containers.
 	// Each slot is a tree of its own (Tree), which the process holding it runs in.
 	slots := Slots(filepath.Join(work, "trees"), max(jobs, 1)) // mutate-exempt: how many run at once, not what they say
-	// Builds are what cost: go parallelises one across the machine already, so they go one at a
-	// time, beside the test processes.
-	b := &builds{sem: make(chan struct{}, 1), work: work, bins: map[string]*importerBinary{}}
+	// Builds go one at a time, beside the test processes (building).
+	b := &builds{work: work, bins: map[string]*importerBinary{}}
 	unbroken := NewUnbroken()
 	covers := &coverages{by: map[string]*coverage{}, timeout: timeout, slots: slots, unbroken: unbroken}
 	byDir, dirs := byPackage(chosen)
@@ -278,9 +277,9 @@ type pkgRun struct {
 // run builds the package's schema and puts each mutation in it to the binary, and each it could
 // not build to the tests alone, all side by side within the slots.
 func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
-	p.builds.sem <- struct{}{}
+	building <- struct{}{}
 	s, err := Schemata(ctx, p.dir, ms, filepath.Join(p.work, "schema"))
-	<-p.builds.sem
+	<-building
 	if ctx.Err() != nil {
 		for _, m := range ms {
 			p.results <- result{m: m, err: ctx.Err()}
@@ -384,9 +383,8 @@ func (p pkgRun) askImporter(ctx context.Context, tree *Tree, bin, dir string, id
 	return Ask(ctx, tree, bin, dir, id, p.baselines.unbroken.allowance(dir, nil, p.ceiling), nil)
 }
 
-// builds is the run's one build at a time, and the importers' binaries it made, each once.
+// builds is the importers' binaries the run made, each once.
 type builds struct {
-	sem  chan struct{}
 	work string
 	mu   sync.Mutex
 	bins map[string]*importerBinary
@@ -410,8 +408,6 @@ func (b *builds) importer(ctx context.Context, dir, importer, overlay string) (s
 	n := len(b.bins)
 	b.mu.Unlock()
 	ib.once.Do(func() {
-		b.sem <- struct{}{}
-		defer func() { <-b.sem }()
 		var err error
 		ib.bin, ib.dir, err = ImporterBinary(ctx, importer, overlay, filepath.Join(b.work, "importer-"+strconv.Itoa(n)+".test"))
 		if err != nil { // mutate-exempt: what is said on stderr; an importer with no binary asks nothing either way

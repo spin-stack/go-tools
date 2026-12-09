@@ -57,6 +57,21 @@ func combined(what string, cmd *exec.Cmd) ([]byte, error) {
 	return out, err
 }
 
+// building is the run's one build at a time: go parallelises a build across the machine already,
+// and two at once each compiled across all of it. Every go build and go test -c this package starts
+// waits for it, and none is held to a test process's share of the memory, which a cold build of a
+// large package passed: spin's mutation lane stopped in a baseline build at its 3.2 GiB, and was
+// then held to two jobs and GOMAXPROCS=2, which slowed its tests as well (spin-stack/spin#2648).
+// A build is never asked about an edit's behaviour, so there is no runaway for a bound to stop.
+var building = make(chan struct{}, 1)
+
+// compile is cmd, a go build or go test -c, run once no other build is: combined, counted under what.
+func compile(what string, cmd *exec.Cmd) ([]byte, error) {
+	building <- struct{}{}
+	defer func() { <-building }()
+	return combined(what, cmd)
+}
+
 // output is cmd's Output, counted under what.
 func output(what string, cmd *exec.Cmd) ([]byte, error) {
 	started := time.Now()

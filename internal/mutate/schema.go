@@ -392,7 +392,7 @@ func ImporterBinary(ctx context.Context, importer, overlay, out string) (string,
 	build := exec.CommandContext(ctx, "go", "test", "-c", "-vet=off", "-overlay", overlay, "-o", out, importer)
 	build.Dir = root
 	workIn(build, filepath.Dir(out))
-	if said, err := combined("schema: build an importer's tests", build); err != nil {
+	if said, err := compile("schema: build an importer's tests", build); err != nil {
 		return "", "", fmt.Errorf("mutate: building %s's tests with the schema: %w: %s", importer, err, said)
 	}
 	if _, err := os.Stat(out); err != nil {

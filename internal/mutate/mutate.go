@@ -943,14 +943,11 @@ func runPackage(ctx context.Context, tree *Tree, path, pkgDir, dir, what string,
 	build := exec.CommandContext(ctx, "go", append(args, path)...) //nolint:gosec // go test over this repository's packages
 	build.Dir = dir
 	workIn(build, filepath.Dir(bin))
-	out, resource, err := bounded("alone: build "+what, build, nil)
+	out, err := compile("alone: build "+what, build)
 	said.Write(out)
 	// A build the cancellation killed failed, and would read as the edit not building.
 	if err := ctx.Err(); err != nil {
 		return Answer{}, err
-	}
-	if resource != "" {
-		return Answer{Outcome: Exceeded, Resource: resource}, nil //nolint:nilerr // a stopped build has a resource outcome
 	}
 	if err != nil {
 		return Answer{Outcome: Unbuildable}, nil //nolint:nilerr // a build that fails is the edit's answer: it asks nothing

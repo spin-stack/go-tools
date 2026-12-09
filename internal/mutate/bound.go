@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,11 +25,47 @@ var memLimit int64
 // what one passes its bound by before it is stopped.
 const memPoll = 100 * time.Millisecond
 
-// available is the memory the machine has free; 0 where there is no /proc to read it from, which
-// bounds nothing.
+// available is the memory this run may take: what the machine has free, and no more than any
+// cgroup above this process has left under its memory.max. spin's gate-scope.sh holds its slice to
+// 80% of the machine, and a share of the machine's free memory gave the jobs together more than
+// the slice has, so the kernel killed inside the slice - mutate itself, or a build - before any
+// job reached its bound. 0 where there is no /proc to read, which bounds nothing.
 func available() int64 {
 	meminfo, _ := os.ReadFile("/proc/meminfo")
-	return memAvailable(meminfo)
+	free := memAvailable(meminfo)
+	self, _ := os.ReadFile("/proc/self/cgroup")
+	if left, ok := cgroupLeft("/sys/fs/cgroup", self); ok {
+		free = min(free, left)
+	}
+	return free
+}
+
+// cgroupLeft is the least any cgroup from this process's, as self (a /proc/self/cgroup) names it,
+// up to root has left under its memory.max; false where none has one, or self is not cgroup v2's:
+// a hybrid's lines name no directory there.
+func cgroupLeft(root string, self []byte) (int64, bool) {
+	path, ok := strings.CutPrefix(strings.TrimSpace(string(self)), "0::")
+	if !ok {
+		return 0, false
+	}
+	var least int64
+	found := false
+	for dir := filepath.Join(root, path); strings.HasPrefix(dir, root); dir = filepath.Dir(dir) {
+		limit, err := os.ReadFile(filepath.Join(dir, "memory.max"))
+		if err == nil {
+			maxBytes, maxErr := strconv.ParseInt(strings.TrimSpace(string(limit)), 10, 64)
+			current, curErr := os.ReadFile(filepath.Join(dir, "memory.current"))
+			used, usedErr := strconv.ParseInt(strings.TrimSpace(string(current)), 10, 64)
+			// "max" is no limit; a current that cannot be read is no measure of what is left.
+			if maxErr == nil && curErr == nil && usedErr == nil && (!found || maxBytes-used < least) {
+				least, found = max(maxBytes-used, 0), true
+			}
+		}
+		if dir == root {
+			break
+		}
+	}
+	return least, found
 }
 
 // memAvailable is the MemAvailable line of a /proc/meminfo, in bytes; 0 where it has none.
