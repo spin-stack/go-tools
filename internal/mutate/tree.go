@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -83,13 +84,15 @@ func (t *Tree) in(ctx context.Context, dir string, run func(at, tmp string)) err
 		}
 		t.copies[root] = c
 	}
+
+	if err := c.materialize(ctx, abs); err != nil {
+		return fmt.Errorf("mutate: materializing %s: %w", dir, err)
+	}
+
 	rel, err := filepath.Rel(root, abs)
 	if err != nil {
 		return err
 	}
-	// Not under the tree's own directory: a test's t.TempDir() is its name and two levels more
-	// under this, and a socket there, from a test with a long name, was past the 108 bytes a unix
-	// socket's path may have - so the test failed with nothing broken, and its lines went unasked.
 	tmp, err := os.MkdirTemp("", "m")
 	if err != nil {
 		return err
@@ -141,9 +144,13 @@ func (t *Tree) bin() (string, error) {
 
 // treeCopy is one module copied: each file as it was made, and every directory that holds one.
 type treeCopy struct {
-	src, dst string
-	files    map[string]treeFile
-	dirs     map[string]bool
+	src, dst     string
+	files        map[string]treeFile
+	dirs         map[string]bool
+	allFiles     []string
+	materialized map[string]bool
+	graph        *moduleGraph
+	inGit        bool
 }
 
 // treeFile is a file of the copy as it was made: a symlink's target, or a regular file's stat.
@@ -159,31 +166,91 @@ func copyModule(ctx context.Context, src, dst string) (*treeCopy, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &treeCopy{src: src, dst: dst, files: map[string]treeFile{}, dirs: map[string]bool{}}
+	c := &treeCopy{
+		src:          src,
+		dst:          dst,
+		files:        map[string]treeFile{},
+		dirs:         map[string]bool{},
+		allFiles:     files,
+		materialized: map[string]bool{},
+		inGit:        inGit,
+	}
+
+	if g, err := listModule(ctx, src); err == nil {
+		c.graph = g
+	}
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return nil, err
 	}
-	for _, rel := range files {
-		if err := c.put(rel); err != nil {
+	for _, name := range []string{"go.mod", "go.sum"} {
+		if err := c.put(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
 	}
-	if !inGit {
-		return c, nil
-	}
-	// A repository of its own, every file the copy holds in its index: a test that asks git what
-	// the module holds - a gate over the files git lists - is answered as in the checkout. Without
-	// one it is told "not a git repository", fails with nothing broken, and refuses no edit. Never
-	// the checkout's own .git: a test's git that lands there writes into what every worktree
-	// commits from.
-	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
-		git := exec.CommandContext(ctx, "git", args...)
-		git.Dir = dst
-		if _, err := output("listing", git); err != nil {
-			return nil, fmt.Errorf("git %s in the copy: %w", strings.Join(args, " "), err)
+	if inGit {
+		if err := c.gitInit(ctx); err != nil {
+			return nil, err
 		}
 	}
 	return c, nil
+}
+
+func (c *treeCopy) materialize(ctx context.Context, pkgAbs string) error {
+	relPkg, err := filepath.Rel(c.src, pkgAbs)
+	if err != nil {
+		return err
+	}
+	if c.materialized[relPkg] {
+		return nil
+	}
+
+	var neededRel map[string]bool
+	if c.graph != nil {
+		neededAbs := c.graph.closure([]string{pkgAbs})
+		neededRel = make(map[string]bool, len(neededAbs))
+		for _, abs := range neededAbs {
+			rel, err := filepath.Rel(c.src, abs)
+			if err != nil {
+				continue
+			}
+			neededRel[rel] = true
+		}
+	}
+
+	for _, rel := range c.allFiles {
+		dir := filepath.Dir(rel)
+		if c.graph == nil || neededRel[dir] || strings.HasPrefix(rel, "testdata/") || rel == "go.mod" || rel == "go.sum" {
+			if err := c.put(rel); err != nil {
+				return err
+			}
+		}
+	}
+	c.materialized[relPkg] = true
+
+	if c.inGit {
+		if err := c.gitAdd(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (c *treeCopy) gitInit(ctx context.Context) error {
+	git := exec.CommandContext(ctx, "git", "init", "-q")
+	git.Dir = c.dst
+	if _, err := output("listing", git); err != nil {
+		return fmt.Errorf("git init in the copy: %w", err)
+	}
+	return nil
+}
+
+func (c *treeCopy) gitAdd(ctx context.Context) error {
+	git := exec.CommandContext(ctx, "git", "add", "-A")
+	git.Dir = c.dst
+	_, err := output("listing", git)
+	if err != nil {
+		return fmt.Errorf("git add in the copy: %w", err)
+	}
+	return nil
 }
 
 // moduleFiles is what of the module under root is copied, by its path from root: what git
@@ -342,13 +409,25 @@ func (c *treeCopy) put(rel string) error {
 // copyFile copies src to dst with its mode and its modification time, which is in the past, so
 // any write after is seen by the time alone; the stat it answers is the copy's.
 func copyFile(src, dst string, info fs.FileInfo) (treeFile, error) {
-	body, err := os.ReadFile(src) //nolint:gosec // a file of the module being copied
+	in, err := os.Open(src) //nolint:gosec
 	if err != nil {
 		return treeFile{}, err
 	}
-	if err := os.WriteFile(dst, body, info.Mode().Perm()); err != nil {
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
 		return treeFile{}, err
 	}
+
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return treeFile{}, err
+	}
+	if err := out.Close(); err != nil {
+		return treeFile{}, err
+	}
+
 	// WriteFile's mode is under the umask; the copy's is the source's.
 	if err := os.Chmod(dst, info.Mode().Perm()); err != nil {
 		return treeFile{}, err

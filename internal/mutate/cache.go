@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -172,16 +173,22 @@ func (c *Cache) dirDigest(dir string) (string, error) {
 }
 
 func hashFile(h interface{ Write([]byte) (int, error) }, dir, path string) error {
-	body, err := os.ReadFile(path) //nolint:gosec // a file of the module being tested
+	f, err := os.Open(path) //nolint:gosec
 	if err != nil {
 		return fmt.Errorf("mutate: the cache: %w", err)
 	}
+	defer f.Close()
+
 	rel, err := filepath.Rel(dir, path)
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(body)
-	_, err = fmt.Fprintf(h, "%s %x\n", filepath.ToSlash(rel), sum)
+
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return fmt.Errorf("mutate: the cache: %w", err)
+	}
+	_, err = fmt.Fprintf(h, "%s %x\n", filepath.ToSlash(rel), sum.Sum(nil))
 	return err
 }
 
