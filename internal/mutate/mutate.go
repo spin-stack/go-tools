@@ -850,6 +850,7 @@ type Asked struct {
 	Tree *Tree
 
 	baselines *importerBaselines
+	listed    *listings
 }
 
 // Run builds the tests of the package the mutated file belongs to where its sources are, and runs
@@ -868,7 +869,7 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		return Answer{}, fmt.Errorf("mutate: the timeout %q: %w", a.Timeout, err)
 	}
 	dir := filepath.Dir(m.File)
-	tests := hasTests(ctx, dir)
+	tests := hasTests(ctx, a.listed, dir)
 	if !tests && len(a.Importers) == 0 {
 		return Answer{Outcome: Untested}, nil
 	}
@@ -899,9 +900,7 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 	}
 	var said strings.Builder
 	for _, set := range runs {
-		list := exec.CommandContext(ctx, "go", append([]string{"list", "-f", "{{.ImportPath}} {{.Dir}}"}, set.pkgs...)...) //nolint:gosec // go list over this repository's packages
-		list.Dir = set.dir
-		listed, err := output("listing", list)
+		listed, err := a.listed.list(ctx, set.dir, append([]string{"-f", "{{.ImportPath}} {{.Dir}}"}, set.pkgs...)...)
 		if err != nil {
 			return Answer{Said: said.String()}, fmt.Errorf("mutate: listing %s: %w", strings.Join(set.pkgs, " "), err)
 		}
@@ -973,10 +972,8 @@ func runPackage(ctx context.Context, tree *Tree, path, pkgDir, dir, what string,
 // hasTests is whether the package in dir has a test go would build: one whose tests are all of
 // another build (integration, e2e) has none, and running it would answer a pass nothing gave. A
 // listing that fails is taken as tests, so go test is the one to say what is wrong.
-func hasTests(ctx context.Context, dir string) bool {
-	list := exec.CommandContext(ctx, "go", "list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}tests{{end}}", ".")
-	list.Dir = dir
-	out, err := output("listing", list)
+func hasTests(ctx context.Context, l *listings, dir string) bool {
+	out, err := l.list(ctx, dir, "-f", "{{if or .TestGoFiles .XTestGoFiles}}tests{{end}}", ".")
 	return err != nil || strings.TrimSpace(string(out)) == "tests"
 }
 

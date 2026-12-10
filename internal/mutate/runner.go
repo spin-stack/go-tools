@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -66,12 +67,13 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 	covers := &coverages{by: map[string]*coverage{}, timeout: timeout, slots: slots, unbroken: unbroken}
 	byDir, dirs := byPackage(chosen)
 	baselines := &importerBaselines{byDir: map[string]func() importerBaseline{}, ceiling: ceiling, unbroken: NewUnbroken()}
+	listed := &listings{by: map[string]func() ([]byte, error){}}
 	results := make(chan result)
 	var wg sync.WaitGroup
 	for i, dir := range dirs {
 		wg.Go(func() {
 			p := pkgRun{dir: dir, work: filepath.Join(work, strconv.Itoa(i)), timeout: timeout, ceiling: ceiling,
-				unbroken: unbroken, slots: slots, builds: b, importers: importers[filepath.ToSlash(dir)], baselines: baselines, results: results, out: w}
+				unbroken: unbroken, slots: slots, builds: b, importers: importers[filepath.ToSlash(dir)], baselines: baselines, listed: listed, results: results, out: w}
 			p.run(ctx, byDir[dir], covers)
 		})
 	}
@@ -180,6 +182,34 @@ func byPackage(chosen []Mutation) (map[string][]Mutation, []string) {
 	return byDir, dirs
 }
 
+// listings answers each go list over the source once a run: what it reads, the files a package
+// has and where it is, no edit changes, and every mutation of a package asked it again.
+type listings struct {
+	mu sync.Mutex
+	by map[string]func() ([]byte, error)
+}
+
+// list is go list with args in dir; a nil l lists each time.
+func (l *listings) list(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	run := func() ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...) //nolint:gosec // go list over this repository's packages
+		cmd.Dir = dir
+		return output("listing", cmd)
+	}
+	if l == nil {
+		return run()
+	}
+	key := dir + "\x00" + strings.Join(args, "\x00")
+	l.mu.Lock()
+	listed := l.by[key]
+	if listed == nil {
+		listed = sync.OnceValues(run)
+		l.by[key] = listed
+	}
+	l.mu.Unlock()
+	return listed()
+}
+
 // importerBaselines shares each original test run between all mutations that reach the importer.
 // The caller already holds a tree, so the first check can finish even when every slot is in use.
 type importerBaselines struct {
@@ -270,6 +300,7 @@ type pkgRun struct {
 	builds    *builds
 	importers []string
 	baselines *importerBaselines
+	listed    *listings
 	results   chan<- result
 	out       io.Writer
 }
@@ -315,7 +346,7 @@ func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
 			tree := <-p.slots
 			defer func() { p.slots <- tree }()
 			answer, err := runAlone(ctx, m, filepath.Join(p.work, "alone-"+strconv.Itoa(i)),
-				Asked{Timeout: p.timeout, Unbroken: p.unbroken, Importers: p.importers, Tree: tree, baselines: p.baselines}, c, p.out)
+				Asked{Timeout: p.timeout, Unbroken: p.unbroken, Importers: p.importers, Tree: tree, baselines: p.baselines, listed: p.listed}, c, p.out)
 			p.results <- stopped(ctx, result{m: m, answer: answer, err: err})
 		})
 	}
