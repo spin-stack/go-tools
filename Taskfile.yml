@@ -2,8 +2,8 @@
 #
 #   task test         the Go tests, under the race detector, held to a coverage floor
 #   task lint         golangci-lint with spin's rules, at spin's version, this repository's own
-#                     gates run on itself: ctxlife, testquality, refs, sfw, taskgate, testidentity,
-#                     and actionlint
+#                     gates run on itself: ctxlife, testquality, refs, sfw, deadgate, taskgate,
+#                     testidentity, and actionlint
 #   task mutate       break what the change against BASE (origin/main) touched, and ask the tests
 #   task coverage     coverage.out's numbers, to the terminal or the workflow run's summary
 #   task trace        where a workflow run's time went (ghatrace), to its summary and _output/ghatrace
@@ -89,6 +89,10 @@ tasks:
       - go run ./cmd/refs
       - go run ./cmd/mutate -stale-exempts
       - go run ./cmd/sfw check
+      # Code no binary reaches: each piece in the allowlist with why, or deleted. deadcode is built
+      # against the x/tools go.mod pins, or it reads another program than the tree builds.
+      - go build -o {{.OUT}}/deadcode golang.org/x/tools/cmd/deadcode
+      - go run ./cmd/deadgate -deadcode {{.OUT}}/deadcode -allow .github/deadgate-allow.txt -pending .github/deadgate-pending.txt
       # -common: the common tasks as every repository is held to them, the include being the
       # tree's file here.
       - go run ./cmd/taskgate -common -common-include internal/tasks/tasks.yml -allow .github/taskgate-allow.txt -task {{.TASK_EXE}}
