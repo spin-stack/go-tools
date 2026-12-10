@@ -1,0 +1,2 @@
+# What deadgate is owed (go run ./cmd/deadgate -pending): code no binary reaches, whose deletion
+# somebody has to finish. A line is `<symbol>  # why`, and the gate fails on one nothing reports.
