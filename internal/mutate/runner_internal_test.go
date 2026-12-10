@@ -176,3 +176,43 @@ func running(name string) []*os.Process {
 	}
 	return out
 }
+
+// A run lists each package once, however many of its edits it asks about: what go list reads, the
+// package's files and where it is, no edit changes, and listing it for each edit was some 3,600 go
+// lists over this repository's 107 files.
+func TestARunListsEachPackageOnceForAllItsEdits(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod":       "module example.com/once\n\ngo 1.24\n",
+		"code.go":      "package once\n\nfunc Double(n int) int {\n\treturn n + n\n}\n",
+		"code_test.go": "package once\n\nimport \"testing\"\n\nfunc TestDouble(t *testing.T) {\n\tif Double(2) != 4 {\n\t\tt.Fatal(\"not doubled\")\n\t}\n}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := func() int {
+		for _, c := range Costs() {
+			if c.What == "listing" {
+				return c.N
+			}
+		}
+		return 0
+	}
+	cache := &listings{by: map[string]func() ([]byte, error){}}
+	tree := NewTree(t.TempDir())
+	ask := func() {
+		t.Helper()
+		answer, err := Run(t.Context(), Mutation{File: filepath.Join(dir, "code.go")}, Asked{Timeout: "1m", Tree: tree, listed: cache})
+		if err != nil || answer.Outcome != Survived {
+			t.Fatalf("the package as it is: %v, %v: %s", answer.Outcome, err, answer.Said)
+		}
+	}
+	ask()
+	first := listed()
+	ask()
+	ask()
+	if got := listed() - first; got != 0 {
+		t.Errorf("two more edits of a package already listed started %d more listings", got)
+	}
+}

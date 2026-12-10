@@ -249,7 +249,7 @@ func Schemata(ctx context.Context, dir string, ms []Mutation, work string) (*Sch
 			s.Built = append(s.Built, m)
 		}
 	}
-	tests := hasTests(ctx, dir)
+	tests := hasTests(ctx, nil, dir)
 	for len(s.Built) > 0 {
 		overlay, err := writeSchema(dir, s.Built, work)
 		if err != nil {
@@ -286,6 +286,7 @@ func Schemata(ctx context.Context, dir string, ms []Mutation, work string) (*Sch
 				kept = append(kept, m)
 			}
 		}
+		// mutate-exempt: unwritten, the loop never ends, and a test can only run out of time on it.
 		s.Built = kept
 	}
 	return s, nil
