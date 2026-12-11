@@ -94,17 +94,19 @@ keyless signature over exactly the bytes asked about, by one of those GitHub Act
 at exactly that ref, under `trustroot`'s root. There are no patterns: another branch, a pull
 request's merge ref or another workflow of the same repository does not pass.
 
-The certificate's key has to be ECDSA P-256. Keyless signing in a workflow, by cosign or by
-GitHub's attest action, certifies no other key. A bundle with an Ed25519, RSA or other ECDSA key is
-refused before Sigstore's library verifies it, so a library bug with one of those keys, such as
+The certificate's key has to be ECDSA P-384: a workflow signs with
+`cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384`, which Sigstore's public Fulcio
+certifies. cosign's default, P-256, is refused, and so is a bundle with an Ed25519, RSA or other
+ECDSA key, before Sigstore's library verifies it, so a library bug with one of those keys, such as
 the Ed25519 small-order bug (GHSA-2j42-fv92-333f), does not reach a check made with `sigcheck`.
-A repository that verifies with Sigstore's library itself calls `sigcheck.P256` before it does.
+A repository that verifies with Sigstore's library itself calls `sigcheck.P384` before it does.
+
+A P-384 signature is made over the bytes' SHA-384, so that is the digest a check is given:
 
 ```go
 policy, err := sigcheck.Workflows("refs/heads/main",
 	"https://github.com/spin-stack/ami/.github/workflows/release.yml")
-sum := sha256.Sum256(statement)
-err = policy.Check(bundle, sum[:]) // nil only for that workflow on main, over these bytes
+err = policy.Check(bundle, sha512.Sum384(statement)) // nil only for that workflow on main, over these bytes
 ```
 
 ## catalog: which images a release boots
