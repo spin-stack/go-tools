@@ -31,7 +31,7 @@ resolve it.
 | [`consumers`](https://spin-stack.github.io/go-tools/consumers/) | not a check: which commit of a repository each place that copies from it is on, whether its copies are that commit's, and whether its npm packages are the ones pinned there |
 | [`gencache`](https://spin-stack.github.io/go-tools/gencache/) | not a check: `go generate` with each mockgen directive answered from a cache when nothing its mock is made from has changed |
 | [`ghatrace`](https://spin-stack.github.io/go-tools/ghatrace/) | not a check: where a GitHub Actions run's time went - the critical path, each job's wait for a runner, its steps and the spans inside them, and whether each worked or waited - as the run's summary, an HTML page and a Perfetto trace, with nothing hosted |
-| [`provenance`, `sbom`, `attestgate`, `trustroot`, `sigcheck`, `catalog`](https://spin-stack.github.io/go-tools/supply-chain/) | releases published without SLSA provenance or an SBOM; a signature by any workflow but the one named; a Spin OS image catalog its release did not sign |
+| [`provenance`, `sbom`, `sign`, `attestgate`, `trustroot`, `sigcheck`, `catalog`](https://spin-stack.github.io/go-tools/supply-chain/) | releases published without SLSA provenance or an SBOM; a signature that is not ECDSA P-384, or by any workflow but the one named; a Spin OS image catalog its release did not sign. `sign` is what makes those signatures and attestations, keyless, on Sigstore's public instance |
 
 ```sh
 go install github.com/spin-stack/go-tools/cmd/task@latest   # once; in a workflow, uses: spin-stack/go-tools
@@ -40,8 +40,8 @@ task mutate                                                 # a task that runs `
 
 [Getting started](https://spin-stack.github.io/go-tools/start/) has the `versions.yaml` entry.
 
-`versions`, `versions/upstream`, `versions/gate`, `provenance`, `attestgate`, `sbom`, `ghatrace`, `sigcheck`, `catalog`,
-`consumers` and `trustroot` are also packages another repository imports; the rest is `internal/`.
+`versions`, `versions/upstream`, `versions/gate`, `provenance`, `attestgate`, `sbom`, `ghatrace`, `sign`, `sigcheck`,
+`catalog`, `consumers` and `trustroot` are also packages another repository imports; the rest is `internal/`.
 
 ## Working here
 

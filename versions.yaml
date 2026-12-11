@@ -28,3 +28,15 @@
   note: >-
     task release:build, which writes each archive's THIRD_PARTY_NOTICES with it. spin's version. A
     bump is checked by diffing a THIRD_PARTY_NOTICES before and after it.
+
+- name: cosign
+  kind: download
+  source: https://github.com/sigstore/cosign/releases/download/v{version}/cosign-{os}-{arch}
+  version: 3.1.6
+  pins:
+    linux/amd64: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+  track: github-release https://github.com/sigstore/cosign
+  note: >-
+    task sign:proof (sign.yml), which verifies what the tree's sign makes on Sigstore's public
+    instance with the cosign the spin-stack repositories verify with: their version. Linux amd64
+    alone, the runner's.

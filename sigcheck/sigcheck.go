@@ -22,8 +22,8 @@ import (
 const Issuer = "https://token.actions.githubusercontent.com"
 
 // Checker says whether a bundle signs the bytes whose SHA-384 is sum: the digest a P-384 signature
-// is made over (cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384). Policy is the one
-// that runs.
+// is made over, and the one digest the subject of an attestation package sign makes has. Policy is
+// the one that runs.
 type Checker interface {
 	Check(bundle []byte, sum [sha512.Size384]byte) error
 }
@@ -86,7 +86,8 @@ func (p Policy) check(e verify.SignedEntity, sum []byte) error {
 	}
 	opt := []verify.VerifierOption{
 		verify.WithTransparencyLog(1),
-		verify.WithObserverTimestamps(1), // mutate-exempt: cosign's bundle has two - its log entry's time and a timestamp authority's - so one or two takes the same bundles
+		// A Rekor v2 bundle has one, its timestamp authority's; a Rekor v1 bundle its log entry's too.
+		verify.WithObserverTimestamps(1),
 	}
 	if !p.noSCT {
 		opt = append(opt, verify.WithSignedCertificateTimestamps(1))
@@ -109,8 +110,9 @@ func (p Policy) check(e verify.SignedEntity, sum []byte) error {
 }
 
 // P384 refuses a signature whose certificate's key is not ECDSA P-384, before Sigstore's library
-// verifies it. A workflow signs with cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384,
-// and spin-stack signs with no other key: a key the library verifies wrongly, as it did Ed25519's
+// verifies it. A workflow signs with package sign (or cosign sign-blob
+// --signing-algorithm=ecdsa-sha2-384-nistp384, for a file alone), and spin-stack signs with no other
+// key: a key the library verifies wrongly, as it did Ed25519's
 // small-order points (GHSA-2j42-fv92-333f), is never verified at all. Policy calls it; a caller
 // that verifies with Sigstore's library itself calls it first.
 func P384(e verify.SignedEntity) error {
