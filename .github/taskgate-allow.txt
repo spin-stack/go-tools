@@ -10,3 +10,4 @@
 .github/workflows/ci.yml/platforms/Task's pin  # read before Task is installed
 .github/workflows/pages.yml/build/Task's pin  # read before Task is installed
 .github/workflows/release.yml/release/Task's pin  # read before Task is installed
+.github/workflows/sign.yml/proof/Task's pin  # read before Task is installed

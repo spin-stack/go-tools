@@ -15,7 +15,6 @@ attestgate.step.continues  # under Gate.Check
 attestgate.step.key  # under Gate.Check
 attestgate.triggers  # under Gate.Check
 ghatrace.Read  # ghatrace's API, for another repository to read spans
-trustroot.Load  # trustroot's API: sigcheck and other repositories verify with it
 internal/fetch.Hurried  # tests take fetch's retry waits away with it
 package .  # the root holds only tests: of action.yml and of the site
 package catalog  # catalog's API: imported by other repositories
@@ -23,3 +22,4 @@ package sigcheck  # sigcheck's API: imported by other repositories
 package versions/gate  # versions/gate's API: imported by other repositories
 package internal/gittest  # the tests' git, with no identity of the developer's
 package internal/gitexec  # gittest's git; deleted with it
+package internal/sigstoretest  # the tests' Sigstore, answering in the process

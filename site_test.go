@@ -21,6 +21,7 @@ var sharedPage = map[string]string{
 	"attestgate": "supply-chain.md",
 	"provenance": "supply-chain.md",
 	"sbom":       "supply-chain.md",
+	"sign":       "supply-chain.md",
 	"trustroot":  "supply-chain.md",
 	"task":       "tasks.md",
 }

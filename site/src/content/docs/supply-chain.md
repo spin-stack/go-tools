@@ -1,17 +1,18 @@
 ---
 title: Provenance and SBOMs
-description: SLSA provenance and CycloneDX SBOMs from what a build read, a gate that fails on a workflow that publishes without attesting, and Sigstore's trusted root embedded for offline verification.
+description: SLSA provenance and CycloneDX SBOMs from what a build read, ECDSA P-384 keyless signatures and attestations, a gate that fails on a workflow that publishes without attesting, and Sigstore's trusted root embedded for offline verification.
 ---
 
-Four pieces, used together by the spin-stack release workflows: one says what a release was built
-from, one says what is inside it, one makes sure nothing is published without both, and one lets a
-verifier check the signatures without reaching the network.
+Five pieces, used together by the spin-stack release workflows: one says what a release was built
+from, one says what is inside it, one signs both and the files themselves, one makes sure nothing
+is published without them, and one lets a verifier check the signatures without reaching the
+network.
 
 ## provenance: what it was built from
 
 ```sh
 provenance -version <release> -out provenance.json
-cosign attest-blob --type slsaprovenance1 --predicate provenance.json <files>
+sign attest -type slsaprovenance1 -predicate provenance.json <files>
 ```
 
 Run in a GitHub Actions workflow, it writes the [SLSA v1](https://slsa.dev/spec/v1.0/provenance)
@@ -48,6 +49,35 @@ sbom <kind> -name <subject> -version <v> -out <file> ...
 component with no version, Go's `(devel)`, or neither a package URL nor a hash. The same inputs
 give the same bytes: components are sorted, the serial number is the subject's, and the time is
 `SOURCE_DATE_EPOCH`.
+
+## sign: signing it
+
+```sh
+sign blob <files>                                              # <file>.sigstore.json
+sign attest -type slsaprovenance1 -predicate provenance.json <files> # <file>.provenance.sigstore.json
+sign attest -type cyclonedx -predicate <file>.cdx.json <file>        # <file>.cdx.sigstore.json
+```
+
+Run in a GitHub Actions job with `id-token: write`, it signs keyless as that job's workflow at its
+ref: a new ECDSA P-384 key for each signature, certified by Sigstore's public Fulcio for the job's
+identity token, the signature logged in Rekor v2 (`log2025-1.rekor.sigstore.dev`) and timestamped
+by `timestamp.sigstore.dev`. Each bundle is verified under [`trustroot`](#trustroot-verifying-offline)'s
+pinned root before it is written beside its file, and a failed signature is made again, from a new
+key, up to three times. Outside such a job it refuses.
+
+- `blob` signs the file's SHA-384, the digest the bundle carries: what `cosign sign-blob` does.
+- `attest` signs an in-toto statement in a DSSE envelope: the file by its name and its SHA-384, and
+  the JSON object `-predicate` names. `-type` is `slsaprovenance1` or `cyclonedx`, as cosign's
+  `--type` names them, so `cosign verify-blob-attestation --type` checks it. The file is read once,
+  for its digest, and never held whole.
+
+cosign makes a P-384 key only for `sign-blob`: `attest-blob`, `attest` and `sign`, and
+`actions/attest-build-provenance`, always make a P-256 one. Rekor v1 would not log a P-384
+attestation anyway: it checks a DSSE signature over SHA-256 whatever the key. Rekor v2 logs every
+signature as a hashedrekord over the digest the key signed. Both kinds of bundle verify with
+`cosign verify-blob` and `cosign verify-blob-attestation` (v3), and with [`sigcheck`](#sigcheck-who-signed-it)
+given the file's SHA-384. Package `sign` does the same from Go: `PublicGood`, then `File`, `AttestFile`,
+or `Blob` and `Attest` over bytes.
 
 ## attestgate: nothing published unattested
 
@@ -94,14 +124,15 @@ keyless signature over exactly the bytes asked about, by one of those GitHub Act
 at exactly that ref, under `trustroot`'s root. There are no patterns: another branch, a pull
 request's merge ref or another workflow of the same repository does not pass.
 
-The certificate's key has to be ECDSA P-384: a workflow signs with
-`cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384`, which Sigstore's public Fulcio
-certifies. cosign's default, P-256, is refused, and so is a bundle with an Ed25519, RSA or other
+The certificate's key has to be ECDSA P-384: a workflow signs with [`sign`](#sign-signing-it)
+(or, for a file alone, `cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384`), which
+Sigstore's public Fulcio certifies. cosign's default, P-256, is refused, and so is a bundle with an Ed25519, RSA or other
 ECDSA key, before Sigstore's library verifies it, so a library bug with one of those keys, such as
 the Ed25519 small-order bug (GHSA-2j42-fv92-333f), does not reach a check made with `sigcheck`.
 A repository that verifies with Sigstore's library itself calls `sigcheck.P384` before it does.
 
-A P-384 signature is made over the bytes' SHA-384, so that is the digest a check is given:
+A P-384 signature is made over the bytes' SHA-384, and an attestation `sign` makes names its
+subject by its SHA-384 alone, so that is the digest a check is given, for either:
 
 ```go
 policy, err := sigcheck.Workflows("refs/heads/main",

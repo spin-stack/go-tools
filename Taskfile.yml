@@ -10,6 +10,8 @@
 #   task trace:sample this job's machine, sampled every second until the job ends (ghatrace)
 #   task versions     which pins in versions.yaml are behind; task bump NAME=... moves one
 #   task release      what release.yml runs once the binaries are built: the next v<YYYYMMDD>.<NN>
+#   task sign:proof   sign and attest with the tree's sign on Sigstore's public instance, and verify
+#                     with cosign: sign.yml, in a job with id-token: write
 #
 # versions, bump, release, lint:workflows and consumers are internal/tasks/tasks.yml's, which every
 # repository includes: none of them is written here.
@@ -121,6 +123,30 @@ tasks:
           git rev-parse --verify -q "$base^{commit}" >/dev/null || base=HEAD~1
         fi
         go run ./cmd/mutate -base "${base:-origin/main}" -max 200
+
+  sign:proof:
+    desc: Sign a file and attest its provenance with the tree's sign, as the workflow it runs in, on Sigstore's public instance, then verify both with cosign at versions.yaml's pin - only in a job with id-token write (sign.yml).
+    vars:
+      DIR: '{{.OUT}}/sign'
+      COSIGN:
+        sh: go run ./cmd/versions fetch cosign {{.OUT}}/cosign
+      # Who signed: this workflow at its ref, as Fulcio certifies it.
+      AS: --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" --certificate-oidc-issuer https://token.actions.githubusercontent.com
+    cmds:
+      - rm -rf {{.DIR}} && mkdir -p {{.DIR}} && chmod +x {{.COSIGN}}
+      # The file is the commit the run is of; its provenance is the run's.
+      - git rev-parse HEAD > {{.DIR}}/proof.txt
+      - go run ./cmd/provenance -version proof -out {{.DIR}}/provenance.json
+      - go run ./cmd/sign blob {{.DIR}}/proof.txt
+      - go run ./cmd/sign attest -type slsaprovenance1 -predicate {{.DIR}}/provenance.json {{.DIR}}/proof.txt
+      # The bundles, into the log: public, as their Rekor entries are.
+      - cat {{.DIR}}/proof.txt.sigstore.json {{.DIR}}/proof.txt.provenance.sigstore.json
+      - '{{.COSIGN}} verify-blob --bundle {{.DIR}}/proof.txt.sigstore.json {{.AS}} {{.DIR}}/proof.txt'
+      - '{{.COSIGN}} verify-blob-attestation --type slsaprovenance1 --bundle {{.DIR}}/proof.txt.provenance.sigstore.json {{.AS}} {{.DIR}}/proof.txt'
+      # And by the file's digest alone, as a release verifies a file too large for cosign to read.
+      - >-
+        {{.COSIGN}} verify-blob-attestation --type slsaprovenance1 --bundle {{.DIR}}/proof.txt.provenance.sigstore.json {{.AS}}
+        --digest "$(sha384sum {{.DIR}}/proof.txt | cut -d' ' -f1)" --digestAlg sha384
 
   coverage:
     desc: Write coverage.out's total and per-function numbers to the run's summary ($GITHUB_STEP_SUMMARY, or the terminal) and coverage.html.
