@@ -194,7 +194,8 @@ tasks:
       # Each archive's THIRD_PARTY_NOTICES (internal/release/cmd/notices says why), per platform: a
       # module only one GOOS imports is in that archive alone. go-licenses is installed for this
       # machine first, because go run under the archive's GOOS would build it for that one. The
-      # go-tools module itself is the LICENSE the notices point to.
+      # go-tools module itself is the LICENSE the notices point to. A module whose license
+      # go-licenses cannot name is internal/release/licenses.txt's to name.
       - GOBIN={{.OUT}}/bin go install github.com/google/go-licenses/v2@$({{.VERSIONS}} version go-licenses)
       - for: {var: PLATFORMS, split: ' '}
         cmd: |
@@ -203,6 +204,7 @@ tasks:
             {{.OUT}}/bin/go-licenses report --template internal/release/notices.tmpl \
             --ignore github.com/spin-stack/go-tools {{.COMMANDS}} ./cmd/task \
             | go run ./internal/release/cmd/notices -go "$(go env GOVERSION)" -goroot "$(go env GOROOT)" \
+              -named internal/release/licenses.txt -modcache "$(go env GOMODCACHE)" \
             > {{.OUT}}/release/{{replace "/" "_" .ITEM}}/THIRD_PARTY_NOTICES
       - for: {var: PLATFORMS, split: ' '}
         cmd: cp internal/tasks/tasks.yml {{.OUT}}/release/{{replace "/" "_" .ITEM}}/

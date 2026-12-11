@@ -3,10 +3,13 @@
 // licenses ask that these go with every copy, a binary one too.
 //
 //	go-licenses report --template internal/release/notices.tmpl ./cmd/... |
-//	    go run ./internal/release/cmd/notices -go "$(go env GOVERSION)" -goroot "$(go env GOROOT)"
+//	    go run ./internal/release/cmd/notices -go "$(go env GOVERSION)" -goroot "$(go env GOROOT)" \
+//	    -named internal/release/licenses.txt -modcache "$(go env GOMODCACHE)"
 //
 // The modules are go-licenses' lines; the Go standard library and runtime, which go-licenses
-// leaves out and every binary carries, are GOROOT's LICENSE and PATENTS.
+// leaves out and every binary carries, are GOROOT's LICENSE and PATENTS. A module whose license
+// go-licenses cannot name is carried only if -named names it: its own file, from the module cache
+// at the version built, under the license the list says.
 package main
 
 import (
@@ -16,9 +19,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	modpath "golang.org/x/mod/module"
 )
 
 func main() {
@@ -44,13 +50,19 @@ func run(args []string, r io.Reader, w io.Writer) error {
 	fs := flag.NewFlagSet("notices", flag.ContinueOnError)
 	goVersion := fs.String("go", "", "the Go the commands were built with (go env GOVERSION)")
 	goroot := fs.String("goroot", "", "its GOROOT (go env GOROOT)")
+	namedFile := fs.String("named", "", "the modules whose license go-licenses cannot name, each with the one it is under")
+	modcache := fs.String("modcache", "", "where their files are (go env GOMODCACHE)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *goVersion == "" || *goroot == "" || fs.NArg() != 0 {
-		return errors.New("notices -go <version> -goroot <dir> < go-licenses report")
+	if *goVersion == "" || *goroot == "" || fs.NArg() != 0 || (*namedFile == "") != (*modcache == "") {
+		return errors.New("notices -go <version> -goroot <dir> [-named <file> -modcache <dir>] < go-licenses report")
 	}
-	mods, err := parse(r)
+	list, err := readNamed(*namedFile)
+	if err != nil {
+		return err
+	}
+	mods, err := parse(r, list, *modcache)
 	if err != nil {
 		return err
 	}
@@ -73,8 +85,9 @@ func run(args []string, r io.Reader, w io.Writer) error {
 }
 
 // parse is go-licenses' lines as modules, sorted by name. A module whose license go-licenses could
-// not find or name is an error: it is one this archive could not carry the notice of.
-func parse(r io.Reader) ([]module, error) {
+// not find or name, and list does not name, is an error: it is one this archive could not carry the
+// notice of.
+func parse(r io.Reader, list map[string]named, modcache string) ([]module, error) {
 	byName := map[string]*module{}
 	s := bufio.NewScanner(r)
 	for s.Scan() {
@@ -86,14 +99,24 @@ func parse(r io.Reader) ([]module, error) {
 			return nil, fmt.Errorf("not name, version, license and file: %q", s.Text())
 		}
 		if f[2] == "Unknown" || f[3] == "Unknown" || f[3] == "" {
-			return nil, fmt.Errorf("%s: go-licenses found no license it can name", f[0])
+			mod, n, ok := owner(f[0], list)
+			if !ok {
+				return nil, fmt.Errorf("%s: go-licenses found no license it can name", f[0])
+			}
+			dir, err := moduleDir(modcache, mod, f[1])
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", f[0], err)
+			}
+			f = []string{mod, f[1], n.license, filepath.Join(dir, n.file)}
 		}
 		m := byName[f[0]]
 		if m == nil {
 			m = &module{name: f[0], version: f[1], file: f[3]}
 			byName[f[0]] = m
 		}
-		m.licenses = append(m.licenses, f[2])
+		if !slices.Contains(m.licenses, f[2]) {
+			m.licenses = append(m.licenses, f[2])
+		}
 	}
 	if err := s.Err(); err != nil {
 		return nil, err
@@ -104,6 +127,58 @@ func parse(r io.Reader) ([]module, error) {
 	}
 	slices.SortFunc(mods, func(a, b module) int { return strings.Compare(a.name, b.name) })
 	return mods, nil
+}
+
+// named is a module go-licenses finds no license it can name in, as -named lists it: the license
+// its file is, and that file's path in the module. Apache-2.0's short notice is such a file: the
+// classifier knows the license's text, not the notice that points to it.
+type named struct{ license, file string }
+
+// readNamed is the -named list, path: `<module> <SPDX id> <file in the module>  # why` a line.
+func readNamed(path string) (map[string]named, error) {
+	list := map[string]named{}
+	if path == "" {
+		return list, nil
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // the release's own list, which the Taskfile names
+	if err != nil {
+		return nil, err
+	}
+	for i, line := range strings.Split(string(data), "\n") {
+		text, _, _ := strings.Cut(line, "#")
+		f := strings.Fields(text)
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) != 3 {
+			return nil, fmt.Errorf("%s:%d: not a module, its license and its file: %q", path, i+1, line)
+		}
+		list[f[0]] = named{license: f[1], file: f[2]}
+	}
+	return list, nil
+}
+
+// owner is the module in list that pkg is, or is a package of: the innermost, if modules nest.
+func owner(pkg string, list map[string]named) (string, named, bool) {
+	for p := pkg; p != "."; p = path.Dir(p) {
+		if n, ok := list[p]; ok {
+			return p, n, true
+		}
+	}
+	return "", named{}, false
+}
+
+// moduleDir is where the module cache holds mod at version.
+func moduleDir(modcache, mod, version string) (string, error) {
+	p, err := modpath.EscapePath(mod)
+	if err != nil {
+		return "", err
+	}
+	v, err := modpath.EscapeVersion(version)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(modcache, p+"@"+v), nil
 }
 
 // notices is the NOTICE files in dir, the directory a module's license is in: what Apache-2.0's
