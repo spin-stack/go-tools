@@ -9,7 +9,8 @@
 #   task trace        where a workflow run's time went (ghatrace), to its summary and _output/ghatrace
 #   task trace:sample this job's machine, sampled every second until the job ends (ghatrace)
 #   task versions     which pins in versions.yaml are behind; task bump NAME=... moves one
-#   task release      what release.yml runs once the binaries are built: the next v<YYYYMMDD>.<NN>
+#   task release:signed  what release.yml runs once the binaries are built: each file signed and
+#                     attested with the tree's sign, then task release, the next v<YYYYMMDD>.<NN>
 #   task sign:proof   sign and attest with the tree's sign on Sigstore's public instance, and verify
 #                     with cosign: sign.yml, in a job with id-token: write
 #
@@ -36,7 +37,7 @@ includes:
       GO_TOOLS: 'go run ./cmd/'
       # release.yml runs `task release` once ci.yml's Gate has passed on the commit.
       RELEASE:
-        map: {proof: ci.yml, jobs: Gate, files: _output/release/*.tar.gz _output/release/checksums.txt}
+        map: {proof: ci.yml, jobs: Gate, files: _output/release/*.tar.gz _output/release/checksums.txt _output/release/*.sigstore.json}
       # The others are the pins sfw, exposure and task embed for every
       # repository.
       VERSIONS_FILES: versions.yaml cmd/sfw/versions.yaml cmd/exposure/versions.yaml cmd/task/versions.yaml
@@ -214,6 +215,20 @@ tasks:
           -C {{.OUT}}/release/{{replace "/" "_" .ITEM}} -czf {{.OUT}}/release/go-tools_{{replace "/" "_" .ITEM}}.tar.gz .
       # What cmd/task and the root action hold a download of the latest release to, no versions.yaml pinning it.
       - cd {{.OUT}}/release && sha256sum go-tools_*.tar.gz > checksums.txt
+
+  release:signed:
+    desc: Sign each file release:build wrote - the archives and checksums.txt - and attest its SLSA provenance with the tree's sign (ECDSA P-384, on Sigstore's public instance), each bundle beside its file, then release them with their bundles (task release). VERSION is the release's name, SHA the commit built; only in a job with id-token write (release.yml).
+    requires:
+      vars: [VERSION, SHA]
+    vars:
+      FILES: '{{.OUT}}/release/*.tar.gz {{.OUT}}/release/checksums.txt'
+    cmds:
+      - go run ./cmd/provenance -version {{.VERSION}} -commit {{.SHA}} -out {{.OUT}}/provenance.json
+      - go run ./cmd/sign blob {{.FILES}}
+      - go run ./cmd/sign attest -type slsaprovenance1 -predicate {{.OUT}}/provenance.json {{.FILES}}
+      # What leaves is what was attested: a file with no bundle beside it fails here, before the release.
+      - go run ./cmd/attestgate files -require provenance {{.OUT}}/release
+      - task: release
 
   release:name:
     desc: The release SHA is - released already, or the next v<YYYYMMDD>.<NN> today - and its module version, as version=, new= and module= for $GITHUB_OUTPUT.
