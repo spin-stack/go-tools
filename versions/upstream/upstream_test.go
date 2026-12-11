@@ -501,6 +501,30 @@ func TestABumpPinsEveryPlatformsFile(t *testing.T) {
 	}
 }
 
+// A download at its newest version is left as it is, one file or one per platform, whatever its
+// files now answer; the same version named is pinned again, as a person who means it asks.
+func TestADownloadAtItsNewestIsLeftAsItIs(t *testing.T) {
+	serve(t, map[string]string{
+		"https://api.github.com/repos/spin-stack/go-tools/releases/latest": `{"tag_name": "bin-1.0"}`,
+		"https://example.test/bin-1.0/go-tools.tar.gz":                     "republished",
+	})
+	single := strings.Replace(strings.Replace(perPlatform, "_{os}_{arch}", "", 1),
+		"  pins:\n    linux/amd64: "+strings.Repeat("a", 64)+"\n    darwin/arm64: "+strings.Repeat("b", 64)+"\n", "  pin: "+strings.Repeat("a", 64)+"\n", 1)
+	for _, file := range []string{perPlatform, single} {
+		v, err := versions.Parse([]byte(file))
+		require.NoError(t, err)
+		e, out, err := Bump(t.Context(), v, "go-tools", "")
+		require.NoError(t, err)
+		assert.Equal(t, file, string(out))
+		assert.Equal(t, "1.0", e.Version)
+	}
+	v, err := versions.Parse([]byte(single))
+	require.NoError(t, err)
+	e, _, err := Bump(t.Context(), v, "go-tools", "1.0")
+	require.NoError(t, err)
+	assert.Equal(t, sumOf("republished"), e.Pin)
+}
+
 // What is fetched of a download pinned per platform is this platform's file, held to its pin.
 func TestAFetchIsThisPlatformsFile(t *testing.T) {
 	own := "https://example.test/bin-1.0/go-tools_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
@@ -600,7 +624,7 @@ func TestAnEntryWithAnotherIsBumpedToItsVersion(t *testing.T) {
 	require.NoError(t, err)
 	e, _, err := Bump(t.Context(), v, "utils", "")
 	require.NoError(t, err)
-	assert.Equal(t, [2]string{"1.0", sumOf("utils 1")}, [2]string{e.Version, e.Pin})
+	assert.Equal(t, [2]string{"1.0", strings.Repeat("b", 64)}, [2]string{e.Version, e.Pin}, "at what lead is at already")
 	e, _, err = Bump(t.Context(), v, "utils", "1.0")
 	require.NoError(t, err, "named at the version it is with")
 	assert.Equal(t, sumOf("utils 1"), e.Pin)

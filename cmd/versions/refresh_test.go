@@ -425,3 +425,44 @@ func TestRefreshReadsThroughGitHubsBadMomentAndWritesOnce(t *testing.T) {
 	require.ErrorContains(t, err, "502 Bad Gateway")
 	assert.Equal(t, 1, asked[http.MethodPost])
 }
+
+// A download that answers 200 with nothing in it is never proposed as a pin: git.kernel.org did,
+// for a tarball it makes when asked, and a refresh proposed the SHA-256 of nothing for the kernel
+// main already pinned (spin-stack/machine#958). At its newest version a download is at its newest,
+// whatever its file now answers; at a newer one, the empty file is the run's error, named.
+func TestARefreshProposesNoDownloadThatDidNotArrive(t *testing.T) {
+	for _, tc := range []struct {
+		name, newest, wantErr string
+	}{
+		{name: "at its newest", newest: "2.0"},
+		{name: "a newer version", newest: "3.0", wantErr: "/file-3.0.tgz answered with nothing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/list" {
+					_, _ = io.WriteString(w, `<a href="file-`+tc.newest+`.tgz">`) //nolint:errcheck // a test server's answer
+				}
+			}))
+			t.Cleanup(srv.Close)
+			before := http.DefaultClient.Transport
+			http.DefaultClient.Transport = srv.Client().Transport
+			t.Cleanup(func() { http.DefaultClient.Transport = before })
+			inRepository(t, "- name: file\n  kind: download\n  source: "+srv.URL+"/file-{version}.tgz\n  version: \"2.0\"\n"+
+				"  pin: "+strings.Repeat("a", 64)+"\n  track: page "+srv.URL+"/list\n")
+			f := &fakeGitHub{}
+			r := refresher{file: "versions.yaml", git: runGit, gh: f.serve(t), label: "versions", base: "main", out: io.Discard}
+			start := git(t, "rev-parse", "HEAD")
+
+			err := r.refresh(t.Context(), []string{"file"})
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+			assert.Empty(t, f.asked, "nothing proposed")
+			assert.Equal(t, start, git(t, "rev-parse", "HEAD"))
+			assert.Equal(t, "main", git(t, "branch", "--format=%(refname:short)"))
+			assert.Empty(t, git(t, "status", "--porcelain"))
+		})
+	}
+}

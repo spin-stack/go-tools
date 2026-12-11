@@ -124,6 +124,9 @@ the common `task versions` passes, `task bump`.
 
 A bump downloads what the new version names and pins its hash; for an image, it asks the registry
 for the digest. It builds nothing, and the entry's `note` says what to run before committing.
+A URL that answers with nothing is refused, not pinned. A download already at its newest
+version is not downloaded again, by a bump or a `refresh`: its pin is what that version was
+published as. To pin the same version again, name it: `versions bump kernel 7.2.9`.
 
 ### Never backwards
 
