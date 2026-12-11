@@ -265,8 +265,8 @@ It reads every file git lists, tracked or untracked and not ignored, and fails o
 
 Excused: the files `Elsewhere` names, tests, `_output/`, dot-directories other than `.github`, and
 GitHub Actions pinned by commit (Dependabot moves those, as `go.sum` is Go's). An entry is read
-when some file runs `versions args|env|version|ref <name>...` or `{{.VERSIONS}} ...`, a test
-included; `Gate.Reads` changes what counts. Two reads are in no file of the repository, and the
+when some file runs `versions args|env|version|ref <name>...`, `versions fetch <name> <dir>`, or
+either as `{{.VERSIONS}} ...`, a test included; `Gate.Reads` changes what counts. Two reads are in no file of the repository, and the
 gate counts them from what it knows of go-tools: `task`, which go-tools' `task` reads when a
 workflow or composite action under `.github` uses `spin-stack/go-tools`, and what the common tasks read when a Taskfile includes `{{.GO_TOOLS_TASKS}}`, with or without the [fallback](../tasks/#the-fallback-and-why-every-include-has-one) - found
 in those tasks' own file, at the go-tools version `go.mod` requires. The include has to be one, in

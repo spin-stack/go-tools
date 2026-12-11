@@ -93,6 +93,11 @@ func TestTheGateSaysWhereAPinIsNotVersionsYAMLs(t *testing.T) {
 		}, want: []string{`headers is with kernel, so it is at "1", not "2": versions bump kernel moves both`}},
 		{name: "a read of no entry", change: func(f map[string]string) { f["Taskfile.yml"] += "  - versions version rust\n" },
 			want: []string{"Taskfile.yml reads rust"}},
+		{name: "a download read as its bytes, into a directory", change: func(f map[string]string) {
+			f["Taskfile.yml"] = "cmds:\n  - tarball=$(versions fetch kernel \"${tmp}\")\n  - '{{.VERSIONS}} fetch go dist'\n"
+		}},
+		{name: "a fetch of no entry", change: func(f map[string]string) { f["Taskfile.yml"] += "  - '{{.VERSIONS}} fetch rust dist'\n" },
+			want: []string{"Taskfile.yml reads rust"}},
 		{name: "a test's fixture is not a pin, and what it reads is read",
 			change: func(f map[string]string) {
 				f["Taskfile.yml"] = "cmds:\n  - versions args kernel\n"
