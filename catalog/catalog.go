@@ -11,7 +11,7 @@
 package catalog
 
 import (
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -304,8 +304,7 @@ func verifySigned(s Signed, check sigcheck.Checker, into any) error {
 	if len(s.Statement) == 0 || len(s.Bundle) == 0 {
 		return errors.New("it is not signed")
 	}
-	sum := sha256.Sum256(s.Statement)
-	if err := check.Check(s.Bundle, sum[:]); err != nil {
+	if err := check.Check(s.Bundle, sha512.Sum384(s.Statement)); err != nil {
 		return fmt.Errorf("its signature: %w", err)
 	}
 	d := json.NewDecoder(strings.NewReader(string(s.Statement)))

@@ -1,5 +1,5 @@
 // Package sigcheck holds a Sigstore bundle to the GitHub Actions workflows that may have signed it:
-// a keyless signature with an ECDSA P-256 certificate over exactly the bytes asked about, by one of
+// a keyless signature with an ECDSA P-384 certificate over exactly the bytes asked about, by one of
 // the workflow files named, at exactly the ref named. A pattern would let another branch or another
 // workflow pass for the one asked, so there is none.
 package sigcheck
@@ -7,6 +7,7 @@ package sigcheck
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 
@@ -20,9 +21,11 @@ import (
 // Issuer is who issues a GitHub Actions workflow the certificate it signs with.
 const Issuer = "https://token.actions.githubusercontent.com"
 
-// Checker says whether a bundle signs the bytes whose SHA-256 is sum. Policy is the one that runs.
+// Checker says whether a bundle signs the bytes whose SHA-384 is sum: the digest a P-384 signature
+// is made over (cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384). Policy is the one
+// that runs.
 type Checker interface {
-	Check(bundle, sum []byte) error
+	Check(bundle []byte, sum [sha512.Size384]byte) error
 }
 
 // Identity is the certificate a workflow's keyless signature carries: that workflow file, at
@@ -54,7 +57,7 @@ func WorkflowsUnder(trust root.TrustedMaterial, ref string, workflows ...string)
 	return p, nil
 }
 
-// Policy is a keyless signature by one of Identities with an ECDSA P-256 certificate, with one
+// Policy is a keyless signature by one of Identities with an ECDSA P-384 certificate, with one
 // signed certificate timestamp, one transparency log entry and one observed timestamp, under Trust.
 type Policy struct {
 	Trust      root.TrustedMaterial
@@ -66,19 +69,19 @@ type Policy struct {
 }
 
 // Check is the bundle read and held to the policy.
-func (p Policy) Check(signed, sum []byte) error {
+func (p Policy) Check(signed []byte, sum [sha512.Size384]byte) error {
 	b := &bundle.Bundle{}
 	if err := b.UnmarshalJSON(signed); err != nil {
 		return fmt.Errorf("its signature is not a bundle: %w", err)
 	}
-	return p.check(b, sum)
+	return p.check(b, sum[:])
 }
 
 func (p Policy) check(e verify.SignedEntity, sum []byte) error {
 	if len(p.Identities) == 0 {
 		return fmt.Errorf("no identity to check its signature against")
 	}
-	if err := P256(e); err != nil {
+	if err := P384(e); err != nil {
 		return err
 	}
 	opt := []verify.VerifierOption{
@@ -99,18 +102,18 @@ func (p Policy) check(e verify.SignedEntity, sum []byte) error {
 	for _, id := range p.Identities {
 		opts = append(opts, verify.WithCertificateIdentity(id))
 	}
-	if _, err := verifier.Verify(e, verify.NewPolicy(verify.WithArtifactDigest("sha256", sum), opts...)); err != nil {
+	if _, err := verifier.Verify(e, verify.NewPolicy(verify.WithArtifactDigest("sha384", sum), opts...)); err != nil {
 		return fmt.Errorf("it is not what the workflow signed: %w", err)
 	}
 	return nil
 }
 
-// P256 refuses a signature whose certificate's key is not ECDSA P-256, before Sigstore's library
-// verifies it. Keyless signing in a workflow, cosign's and GitHub's attest action's, certifies no
-// other key, so no signature a policy names is refused; and a key the library verifies wrongly, as
-// it did Ed25519's small-order points (GHSA-2j42-fv92-333f), is never verified at all. Policy calls
-// it; a caller that verifies with Sigstore's library itself calls it first.
-func P256(e verify.SignedEntity) error {
+// P384 refuses a signature whose certificate's key is not ECDSA P-384, before Sigstore's library
+// verifies it. A workflow signs with cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384,
+// and spin-stack signs with no other key: a key the library verifies wrongly, as it did Ed25519's
+// small-order points (GHSA-2j42-fv92-333f), is never verified at all. Policy calls it; a caller
+// that verifies with Sigstore's library itself calls it first.
+func P384(e verify.SignedEntity) error {
 	content, err := e.VerificationContent()
 	if err != nil {
 		return fmt.Errorf("its signature has no certificate: %w", err)
@@ -119,8 +122,8 @@ func P256(e verify.SignedEntity) error {
 	if cert == nil {
 		return errors.New("its signature has no certificate: it is signed with a key")
 	}
-	if k, ok := cert.PublicKey.(*ecdsa.PublicKey); ok && k.Curve == elliptic.P256() {
+	if k, ok := cert.PublicKey.(*ecdsa.PublicKey); ok && k.Curve == elliptic.P384() {
 		return nil
 	}
-	return fmt.Errorf("its certificate's key is not ECDSA P-256: %s", cert.PublicKeyAlgorithm)
+	return fmt.Errorf("its certificate's key is not ECDSA P-384: %s", cert.PublicKeyAlgorithm)
 }

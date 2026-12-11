@@ -1,7 +1,7 @@
 package catalog
 
 import (
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,12 +10,12 @@ import (
 	"testing"
 )
 
-// sums is a test's signer: a bundle is "signed:<sha256 hex>" of the bytes it signs, and the
+// sums is a test's signer: a bundle is "signed:<sha384 hex>" of the bytes it signs, and the
 // checker takes exactly that.
 type sums struct{}
 
-func (sums) Check(bundle, sum []byte) error {
-	if string(bundle) != "signed:"+hex.EncodeToString(sum) {
+func (sums) Check(bundle []byte, sum [sha512.Size384]byte) error {
+	if string(bundle) != "signed:"+hex.EncodeToString(sum[:]) {
 		return errors.New("not signed")
 	}
 	return nil
@@ -315,6 +315,6 @@ func TestPathsAndSigners(t *testing.T) {
 }
 
 func sha(b []byte) string {
-	s := sha256.Sum256(b)
+	s := sha512.Sum384(b)
 	return hex.EncodeToString(s[:])
 }

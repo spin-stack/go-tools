@@ -2,7 +2,7 @@ package sigcheck
 
 import (
 	"crypto/ed25519"
-	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -38,12 +38,12 @@ func identity(t *testing.T, san string) verify.CertificateIdentity {
 // A policy takes a signature by one of its identities over these bytes, and nothing else: another
 // workflow, another ref, other bytes, or no identity to hold it to at all.
 func TestAPolicyTakesOnlyItsIdentitiesOverTheseBytes(t *testing.T) {
-	sigstore, err := ca.NewVirtualSigstore()
+	sigstore, err := ca.NewVirtualSigstoreWithSigningAlg(v1.PublicKeyDetails_PKIX_ECDSA_P384_SHA_384)
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := []byte("statement")
-	sum := sha256.Sum256(body)
+	sum := sha512.Sum384(body)
 	for _, tc := range []struct {
 		name     string
 		signedAs string
@@ -89,21 +89,21 @@ func TestAPolicyTakesOnlyItsIdentitiesOverTheseBytes(t *testing.T) {
 	}
 }
 
-// Keyless signing in a workflow, cosign's and GitHub's attest action's, certifies an ECDSA P-256
-// key, and a policy takes no other. Each key signs an attestation: Sigstore's library refuses an
-// Ed25519 signature over a digest by itself, but takes an attestation by any of these keys, which
-// is the shape GHSA-2j42-fv92-333f forged.
-func TestOnlyAnECDSAP256CertificatesSignatureIsTaken(t *testing.T) {
-	sum := sha256.Sum256([]byte("artifact"))
-	statement := []byte(`{"_type":"https://in-toto.io/Statement/v1","subject":[{"name":"artifact","digest":{"sha256":"` +
+// A workflow signs with an ECDSA P-384 key, and a policy takes no other: not cosign's default
+// P-256, not Ed25519. Each key signs an attestation: Sigstore's library refuses an Ed25519
+// signature over a digest by itself, but takes an attestation by any of these keys, which is the
+// shape GHSA-2j42-fv92-333f forged.
+func TestOnlyAnECDSAP384CertificatesSignatureIsTaken(t *testing.T) {
+	sum := sha512.Sum384([]byte("artifact"))
+	statement := []byte(`{"_type":"https://in-toto.io/Statement/v1","subject":[{"name":"artifact","digest":{"sha384":"` +
 		hex.EncodeToString(sum[:]) + `"}}],"predicateType":"https://spin-stack.github.io/test","predicate":{}}`)
 	for _, tc := range []struct {
 		name  string
 		key   v1.PublicKeyDetails
 		takes bool
 	}{
-		{name: "ECDSA P-256", key: v1.PublicKeyDetails_PKIX_ECDSA_P256_SHA_256, takes: true},
-		{name: "ECDSA P-384", key: v1.PublicKeyDetails_PKIX_ECDSA_P384_SHA_384},
+		{name: "ECDSA P-256", key: v1.PublicKeyDetails_PKIX_ECDSA_P256_SHA_256},
+		{name: "ECDSA P-384", key: v1.PublicKeyDetails_PKIX_ECDSA_P384_SHA_384, takes: true},
 		{name: "Ed25519", key: v1.PublicKeyDetails_PKIX_ED25519},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -206,7 +206,7 @@ func TestABundleSignedWithAKeyIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = Policy{Identities: []verify.CertificateIdentity{identity(t, ciAtMain)}}.Check(keyed, make([]byte, 32))
+	err = Policy{Identities: []verify.CertificateIdentity{identity(t, ciAtMain)}}.Check(keyed, [sha512.Size384]byte{})
 	if err == nil || !strings.Contains(err.Error(), "no certificate") {
 		t.Fatalf("err = %v", err)
 	}
@@ -214,7 +214,7 @@ func TestABundleSignedWithAKeyIsRefused(t *testing.T) {
 
 // What is not a bundle is refused before anything is verified.
 func TestASignatureThatIsNotABundleIsRefused(t *testing.T) {
-	err := Policy{Identities: []verify.CertificateIdentity{identity(t, ciAtMain)}}.Check([]byte("{}"), make([]byte, 32))
+	err := Policy{Identities: []verify.CertificateIdentity{identity(t, ciAtMain)}}.Check([]byte("{}"), [sha512.Size384]byte{})
 	if err == nil || !strings.Contains(err.Error(), "not a bundle") {
 		t.Fatalf("err = %v", err)
 	}
@@ -222,19 +222,12 @@ func TestASignatureThatIsNotABundleIsRefused(t *testing.T) {
 
 // A policy with no trust root refuses a signature that passes everything else, not a panic.
 func TestAPolicyWithNoTrustRootRefuses(t *testing.T) {
-	signed, err := os.ReadFile("testdata/spin-boot-v20260928.07.sigstore.json")
+	bundle, sum := stowage(t)
+	p, err := WorkflowsUnder(nil, stowageRef, stowageRelease)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spinBoot, err := hex.DecodeString("981491e91956745dc4117a7f6ab3cb8cb03067cddeb89a8c0dea88846ef081a9")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := WorkflowsUnder(nil, "refs/tags/v20260928.07", "https://github.com/spin-stack/spin/.github/workflows/release.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = p.Check(signed, spinBoot)
+	err = p.Check(bundle, sum)
 	if err == nil || !strings.Contains(err.Error(), "no trust root") {
 		t.Fatalf("err = %v", err)
 	}
@@ -251,37 +244,46 @@ func TestWorkflowsIsUnderThePinnedRoot(t *testing.T) {
 	}
 }
 
-// A real signature: spin's release workflow over spin-boot of v20260928.07, under Sigstore's trust
-// root as TUF served it then. It passes the policy as it runs - one signed certificate timestamp,
-// one log entry and one observed timestamp, which is what a bundle cosign made carries and no
-// more - and nothing but that workflow at that tag, over those bytes, passes it.
-func TestARealSignaturePassesThePolicyAsItRuns(t *testing.T) {
-	trust, err := root.NewTrustedRootFromPath("testdata/trusted_root.json")
+const (
+	stowageRelease = "https://github.com/norvexlabs/stowage/.github/workflows/release.yml"
+	stowageRef     = "refs/tags/v0.64.0"
+)
+
+// stowage is a real P-384 signature: the release workflow of a public repository at v0.64.0 ran
+// cosign sign-blob --signing-algorithm=ecdsa-sha2-384-nistp384 over its SHA256SUMS on
+// 2026-12-11, and Sigstore's public Fulcio certified the P-384 key (sigstore-intermediate) and its
+// Rekor logged it. No spin-stack workflow had signed so yet.
+func stowage(t *testing.T) ([]byte, [sha512.Size384]byte) {
+	t.Helper()
+	bundle, err := os.ReadFile("testdata/stowage-v0.64.0-SHA256SUMS.sigstore.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle, err := os.ReadFile("testdata/spin-boot-v20260928.07.sigstore.json")
+	sums, err := os.ReadFile("testdata/stowage-v0.64.0-SHA256SUMS")
 	if err != nil {
 		t.Fatal(err)
 	}
-	spinBoot, err := hex.DecodeString("981491e91956745dc4117a7f6ab3cb8cb03067cddeb89a8c0dea88846ef081a9")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const release = "https://github.com/spin-stack/spin/.github/workflows/release.yml"
+	return bundle, sha512.Sum384(sums)
+}
+
+// A real P-384 signature passes the policy as it runs, under go-tools' pinned root - one signed
+// certificate timestamp, one log entry and one observed timestamp, which is what a bundle cosign
+// made carries and no more - and nothing but that workflow at that tag, over those bytes, passes it.
+func TestARealP384SignaturePassesThePolicyAsItRuns(t *testing.T) {
+	bundle, sum := stowage(t)
 	for _, tc := range []struct {
 		name, workflow, ref string
-		sum                 []byte
+		sum                 [sha512.Size384]byte
 		passes              bool
 	}{
-		{name: "the release workflow at its tag", workflow: release, ref: "refs/tags/v20260928.07", sum: spinBoot, passes: true},
-		{name: "another tag", workflow: release, ref: "refs/tags/v20260928.08", sum: spinBoot},
-		{name: "main", workflow: release, ref: "refs/heads/main", sum: spinBoot},
-		{name: "another workflow", workflow: "https://github.com/spin-stack/spin/.github/workflows/ci.yml", ref: "refs/tags/v20260928.07", sum: spinBoot},
-		{name: "other bytes", workflow: release, ref: "refs/tags/v20260928.07", sum: make([]byte, 32)},
+		{name: "the release workflow at its tag", workflow: stowageRelease, ref: stowageRef, sum: sum, passes: true},
+		{name: "another tag", workflow: stowageRelease, ref: "refs/tags/v0.63.0", sum: sum},
+		{name: "main", workflow: stowageRelease, ref: "refs/heads/main", sum: sum},
+		{name: "another workflow", workflow: "https://github.com/norvexlabs/stowage/.github/workflows/ci.yml", ref: stowageRef, sum: sum},
+		{name: "other bytes", workflow: stowageRelease, ref: stowageRef},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := WorkflowsUnder(trust, tc.ref, tc.workflow)
+			p, err := Workflows(tc.ref, tc.workflow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -293,5 +295,27 @@ func TestARealSignaturePassesThePolicyAsItRuns(t *testing.T) {
 				t.Fatal("passed")
 			}
 		})
+	}
+}
+
+// A real P-256 signature, cosign's default - spin's release workflow over spin-boot of
+// v20260928.07, under Sigstore's trust root as TUF served it then, which the policy took before
+// P-384 - is refused for its key, before anything else about it is asked.
+func TestARealP256SignatureIsRefused(t *testing.T) {
+	trust, err := root.NewTrustedRootFromPath("testdata/trusted_root.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := os.ReadFile("testdata/spin-boot-v20260928.07.sigstore.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := WorkflowsUnder(trust, "refs/tags/v20260928.07", "https://github.com/spin-stack/spin/.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.Check(bundle, [sha512.Size384]byte{})
+	if err == nil || !strings.Contains(err.Error(), "not ECDSA P-384") {
+		t.Fatalf("err = %v", err)
 	}
 }
