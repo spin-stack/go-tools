@@ -1,0 +1,7 @@
+# The modules compiled into a release whose license go-licenses cannot name, each with the license
+# it is under: `<module> <SPDX id> <file in the module>  # why`. internal/release/cmd/notices
+# carries that file, from the module cache at the version built, under the license named here.
+# spin's hack/licenses.txt names the same modules for its own check.
+github.com/in-toto/in-toto-golang Apache-2.0 LICENSE  # Apache-2.0's short notice, which the classifier does not recognise
+github.com/in-toto/attestation Apache-2.0 LICENSE  # likewise
+github.com/cyberphone/json-canonicalization Apache-2.0 LICENSE  # likewise

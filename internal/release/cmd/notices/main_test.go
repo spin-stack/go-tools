@@ -95,3 +95,69 @@ func TestGoIsRequired(t *testing.T) {
 		t.Error("a GOROOT without LICENSE gave no error")
 	}
 }
+
+// unnamed is the end of go-licenses' line for a package whose license it neither found nor named.
+const unnamed = "\tUnknown" + "\tUnknown\n"
+
+// A module go-licenses names no license for is carried if -named names it: its own file, from
+// the module cache at the version built, once for all its packages, under the license the list
+// says, with the NOTICE beside it.
+func TestANamedModuleCarriesItsOwnFile(t *testing.T) {
+	cache := t.TempDir()
+	write(t, filepath.Join(cache, "example.com", "!upper", "mod@v1.2.0-!r!c", "LICENSE"), "mod's Apache notice\n")
+	write(t, filepath.Join(cache, "example.com", "!upper", "mod@v1.2.0-!r!c", "NOTICE"), "mod's notice\n")
+	write(t, filepath.Join(cache, "example.com", "!upper", "mod", "inner@v0.1.0", "COPYING"), "inner's own\n")
+	list := write(t, filepath.Join(t.TempDir(), "licenses.txt"), "# what the classifier cannot name\n\n"+
+		"example.com/Upper/mod Apache-2.0 LICENSE  # its short notice\n"+
+		"example.com/Upper/mod/inner MIT COPYING\n")
+	in := "example.com/Upper/mod/b/c\tv1.2.0-RC" + unnamed +
+		"example.com/Upper/mod\tv1.2.0-RC\tUnknown\t\n" +
+		"example.com/Upper/mod/inner/p\tv0.1.0" + unnamed
+	var out bytes.Buffer
+	if err := run([]string{"-go", "go1", "-goroot", goroot(t), "-named", list, "-modcache", cache}, strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	got, rule := out.String(), strings.Repeat("=", 80)
+	for _, want := range []string{
+		rule + "\nexample.com/Upper/mod v1.2.0-RC (Apache-2.0)\n" + rule + "\n\nmod's Apache notice\n\nmod's notice\n",
+		rule + "\nexample.com/Upper/mod/inner v0.1.0 (MIT)\n" + rule + "\n\ninner's own\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing\n%s\nin\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "mod's Apache notice") != 1 {
+		t.Errorf("mod's license is not there once:\n%s", got)
+	}
+}
+
+// -named names modules, not prefixes of a path; a list nobody can read, a line that is not a
+// module, its license and its file, or a file the module does not have is an error, and so is
+// one of -named and -modcache without the other.
+func TestWhatTheNamedListCannotCarryIsAnError(t *testing.T) {
+	cache := t.TempDir()
+	write(t, filepath.Join(cache, "example.com", "m@v1.0.0", "LICENSE"), "m's notice\n")
+	good := write(t, filepath.Join(t.TempDir(), "licenses.txt"), "example.com/m Apache-2.0 LICENSE\n")
+	for name, c := range map[string]struct{ list, in, want string }{
+		"a longer path":     {good, "example.com/mx/p\tv1.0.0" + unnamed, "example.com/mx/p: go-licenses"},
+		"a file it lacks":   {write(t, filepath.Join(t.TempDir(), "l"), "example.com/m MIT COPYING\n"), "example.com/m\tv1.0.0" + unnamed, "example.com/m: open"},
+		"another version":   {good, "example.com/m\tv2.0.0" + unnamed, "example.com/m: open"},
+		"no such module":    {write(t, filepath.Join(t.TempDir(), "l"), "nodot Apache-2.0 LICENSE\n"), "nodot/p\tv1.0.0" + unnamed, "nodot/p: malformed module path"},
+		"no such version":   {good, "example.com/m\tv1!0" + unnamed, "example.com/m: version \"v1!0\" invalid"},
+		"two fields":        {write(t, filepath.Join(t.TempDir(), "l"), "# a comment\nexample.com/m Apache-2.0\n"), "", ":2: not a module"},
+		"four fields":       {write(t, filepath.Join(t.TempDir(), "l"), "example.com/m Apache-2.0 LICENSE NOTICE\n"), "", ":1: not a module"},
+		"an unreadable one": {filepath.Join(t.TempDir(), "absent"), "", "absent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := run([]string{"-go", "go1", "-goroot", goroot(t), "-named", c.list, "-modcache", cache}, strings.NewReader(c.in), &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("err = %v, want one with %q", err, c.want)
+			}
+		})
+	}
+	for _, args := range [][]string{{"-named", good}, {"-modcache", cache}} {
+		if err := run(append([]string{"-go", "go1", "-goroot", goroot(t)}, args...), strings.NewReader(""), &bytes.Buffer{}); err == nil {
+			t.Errorf("run with only %q gave no error", args)
+		}
+	}
+}
