@@ -142,8 +142,9 @@ func resolve(ctx context.Context, e versions.Entry, version string) (string, err
 // ErrBackwards is a bump refused because it would move a pin to what is older than it.
 var ErrBackwards = errors.New("a bump does not move a pin backwards")
 
-// Bump is v's file with name pinned at version - the newest its track finds when version is "" -
-// and the entry as that file has it. Every entry tracked with name moves in the same file, to
+// Bump is v's file with name pinned at version - the newest its track finds when version is "",
+// which leaves a download at that version as it is - and the entry as that file has it. Every
+// entry tracked with name moves in the same file, to
 // what name is then at: one moved without the other is a file the gate refuses, so they are one
 // bump. Nothing is written: that is the caller's.
 //
@@ -189,12 +190,13 @@ func bump(ctx context.Context, v *versions.Versions, name, version string, backw
 		}
 	}
 	if version == "" {
-		version, err = newest(ctx, v, e)
-		switch {
-		case errors.Is(err, errSeriesOver):
-			version = e.Version
-		case err != nil:
-			return versions.Entry{}, nil, fmt.Errorf("%w; name the version", err)
+		var there bool
+		if version, there, err = toNewest(ctx, v, e); err != nil {
+			return versions.Entry{}, nil, err
+		}
+		if there {
+			out, err := v.Set(e.Name, e.Version, e.Pin)
+			return e, out, err
 		}
 	}
 	// An entry with another goes where that one is, and a person who said backwards meant it.
@@ -220,6 +222,21 @@ func bump(ctx context.Context, v *versions.Versions, name, version string, backw
 		}
 	}
 	return moved, out, nil
+}
+
+// toNewest is the version a bump with none named moves e to - the pin's own for a kernel whose
+// series is over - and whether e is there already: a download is, at its version, since its pin
+// is what that version was published as, as check says. Fetched again it is the same pin, or
+// bytes that are not the release (spin-stack/machine#958).
+func toNewest(ctx context.Context, v *versions.Versions, e versions.Entry) (version string, there bool, err error) {
+	version, err = newest(ctx, v, e)
+	switch {
+	case errors.Is(err, errSeriesOver):
+		version = e.Version
+	case err != nil:
+		return "", false, fmt.Errorf("%w; name the version", err)
+	}
+	return version, e.Kind == versions.Download && version == e.Version, nil
 }
 
 // pinAt is v's file with e pinned at version, resolved as its kind is, and e as that file has it.
@@ -405,8 +422,15 @@ func sha256Of(ctx context.Context, url string) (string, error) {
 	var sum string
 	err := fetch.Read(ctx, url, func(body io.Reader) error {
 		h := sha256.New()
-		if _, err := io.Copy(h, body); err != nil {
+		n, err := io.Copy(h, body)
+		if err != nil {
 			return err
+		}
+		// A 200 with nothing in it is a download that did not arrive, and its hash is that of
+		// nothing: fetch refuses a body shorter than its Content-Length, and a file generated
+		// when asked for, as git.kernel.org's tarballs are, declares none.
+		if n == 0 {
+			return fmt.Errorf("%s answered with nothing: no file to pin", url)
 		}
 		sum = hex.EncodeToString(h.Sum(nil))
 		return nil
