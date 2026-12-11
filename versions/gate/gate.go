@@ -40,12 +40,15 @@ type Gate struct {
 }
 
 // DefaultReads is how a repository reads versions.yaml through this module's command: `versions
-// args go kernel` in a Taskfile, or `{{.VERSIONS}} args ...` where a variable runs it. Two
-// patterns and not one alternation, so that each starts with a literal the regexp package skips
-// to: the gate reads every file of a repository, under the race detector in a test.
+// args go kernel` in a Taskfile, or `{{.VERSIONS}} args ...` where a variable runs it, and
+// `versions fetch cosign <dir>`, whose one name is followed by a directory. Patterns and not one
+// alternation, so that each starts with a literal the regexp package skips to: the gate reads
+// every file of a repository, under the race detector in a test.
 var DefaultReads = []*regexp.Regexp{
 	regexp.MustCompile(`versions (?:args|env|ref|version)((?: [a-z][a-z0-9-]*)+)`),
 	regexp.MustCompile(`\{\{\.VERSIONS\}\} (?:args|env|ref|version)((?: [a-z][a-z0-9-]*)+)`),
+	regexp.MustCompile(`versions fetch( [a-z][a-z0-9-]*)`),
+	regexp.MustCompile(`\{\{\.VERSIONS\}\} fetch( [a-z][a-z0-9-]*)`),
 }
 
 var (
