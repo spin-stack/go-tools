@@ -1,7 +1,6 @@
 // Command provenance writes the SLSA v1 provenance predicate of the workflow run it is in
 // (package provenance), from the environment GitHub sets and the repository's versions.yaml, for
-// cosign attest-blob --type slsaprovenance1 --predicate to sign over the files a release
-// publishes. Outside a workflow it refuses.
+// sign attest -type slsaprovenance1 -predicate to sign over the files a release publishes. Outside a workflow it refuses.
 //
 //	go tool provenance -version v20261013.1 -out _output/provenance.json
 package main

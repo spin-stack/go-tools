@@ -1,6 +1,7 @@
 // Package attestgate holds a repository's workflows to one rule: a step that publishes what a
 // release ships runs after a step, in the same job and under the same token, that attested it
-// with cosign attest-blob --type slsaprovenance1. Gate reads the workflows, as a test of the
+// with go-tools' sign attest -type slsaprovenance1 (package sign): an ECDSA P-384 attestation,
+// which cosign attest-blob, P-256 only, is not. Gate reads the workflows, as a test of the
 // repository runs it; Files is the same rule at the moment of the upload, over the files
 // themselves, which the YAML cannot name.
 package attestgate
@@ -31,7 +32,7 @@ type Gate struct {
 	// SelfAttesting are task names that attest only what they upload themselves - a task that
 	// packs, attests and pushes - so a step running one is attested and attests no later step.
 	SelfAttesting []string
-	// RequireSBOM is an upload needing an SBOM attested before it too (cosign attest-blob --type
+	// RequireSBOM is an upload needing an SBOM attested before it too (sign attest -type
 	// cyclonedx), as it needs its provenance: off until a repository writes its SBOMs.
 	RequireSBOM bool
 	// NotPublished are the steps that look like an upload and ship nothing anyone installs - a
@@ -69,8 +70,8 @@ type step struct {
 var (
 	uploadActions  = []string{"softprops/action-gh-release@", "actions/upload-artifact@"}
 	uploadCommands = regexp.MustCompile(`\boras\s+push\b|\bgh\s+release\s+(upload|create)\b|\bdocker\s+push\b|\bbuildx\b[^\n]*--push\b|\baws\s+s3\s+(cp|sync)\b`)
-	attestCommand  = regexp.MustCompile(`\bcosign\s+attest-blob\b[^\n]*--type[ =]slsaprovenance1\b`)
-	sbomCommand    = regexp.MustCompile(`\bcosign\s+attest-blob\b[^\n]*--type[ =]cyclonedx\b`)
+	attestCommand  = regexp.MustCompile(`\bsign\s+attest\b[^\n]*\s--?type[ =]slsaprovenance1\b`)
+	sbomCommand    = regexp.MustCompile(`\bsign\s+attest\b[^\n]*\s--?type[ =]cyclonedx\b`)
 	mainRef        = regexp.MustCompile(`github\.ref\s*==\s*'refs/heads/main'`)
 )
 

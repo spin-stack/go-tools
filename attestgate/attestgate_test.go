@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	attest   = "      - name: Attest\n        run: cosign attest-blob --yes --type slsaprovenance1 --predicate p.json dist/f\n"
+	attest   = "      - name: Attest\n        run: sign attest -type slsaprovenance1 -predicate p.json dist/f\n"
 	release  = "      - name: Release\n        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3\n"
 	orasPush = "      - name: Push\n        run: |\n          oras push ghcr.io/x/y:v1 f\n"
 	build    = "      - name: Build\n        run: task build\n"
@@ -61,7 +61,12 @@ func TestAnUploadNeedsAnAttestationBeforeIt(t *testing.T) {
 			"      - name: Image\n        run: |\n          docker buildx build \\\n            --tag ghcr.io/x/y:v1 \\\n            --push \\\n            .\n"),
 			problems: []string{"release.yml/release/Image: publishes with no provenance"}},
 		"an attestation over continued lines": {workflow: workflow("workflow_dispatch", "id-token: write", "", "",
-			"      - name: Attest\n        run: |\n          cosign attest-blob --yes \\\n            --type slsaprovenance1 --predicate p.json f\n", release)},
+			"      - name: Attest\n        run: |\n          sign attest \\\n            --type=slsaprovenance1 -predicate p.json f\n", release)},
+		"the command go-tools builds it from": {workflow: workflow("workflow_dispatch", "id-token: write", "", "",
+			"      - name: Attest\n        run: go run ./cmd/sign attest -type=slsaprovenance1 -predicate p.json f\n", release)},
+		"cosign's attestation, P-256, is no provenance": {workflow: workflow("workflow_dispatch", "id-token: write", "", "",
+			"      - name: Attest\n        run: cosign attest-blob --yes --type slsaprovenance1 --predicate p.json f\n", release),
+			problems: []string{"release.yml/release/Release: publishes with no provenance"}},
 		"a command that publishes": {workflow: workflow("workflow_dispatch", "id-token: write", "", "", orasPush),
 			problems: []string{"release.yml/release/Push: publishes with no provenance"}},
 		"no id-token": {workflow: workflow("workflow_dispatch", "contents: write", "", "", attest, release),
@@ -80,7 +85,7 @@ func TestAnUploadNeedsAnAttestationBeforeIt(t *testing.T) {
 		"continue-on-error false is no condition": {workflow: workflow("workflow_dispatch", "id-token: write", "", "",
 			strings.Replace(attest, "        run:", "        continue-on-error: false\n        run:", 1), release)},
 		"a signature is no provenance": {workflow: workflow("workflow_dispatch", "id-token: write", "", "",
-			"      - name: Sign\n        run: cosign sign-blob --yes f\n", release),
+			"      - name: Sign\n        run: sign blob f\n", release),
 			problems: []string{"release.yml/release/Release: publishes with no provenance"}},
 		"a step that attests what it uploads, under its own if": {workflow: workflow("push", "id-token: write", "", "",
 			"      - name: Save\n        if: github.event_name == 'push'\n        run: task prebuilt:save\n"),
@@ -104,17 +109,17 @@ func TestAnUploadNeedsAnAttestationBeforeIt(t *testing.T) {
 			"      - name: Save\n        if: github.event_name == 'push'\n        run: task prebuilt:save\n"),
 			gate: attestgate.Gate{UploadTasks: []string{"prebuilt:save"}, SelfAttesting: []string{"prebuilt:save"}}},
 		"an SBOM required and attested": {workflow: workflow("workflow_dispatch", "id-token: write", "", "",
-			attest, "      - name: SBOM\n        run: cosign attest-blob --yes --type cyclonedx --predicate f.cdx.json f\n", release),
+			attest, "      - name: SBOM\n        run: sign attest -type cyclonedx -predicate f.cdx.json f\n", release),
 			gate: attestgate.Gate{RequireSBOM: true}},
 		"an SBOM required and not attested": {workflow: clean, gate: attestgate.Gate{RequireSBOM: true},
 			problems: []string{"release.yml/release/Release: publishes with no SBOM"}},
 		"an SBOM not required": {workflow: clean},
 		"an SBOM after the upload": {workflow: workflow("workflow_dispatch", "id-token: write", "", "",
-			attest, release, "      - name: SBOM\n        run: cosign attest-blob --yes --type cyclonedx --predicate f.cdx.json f\n"),
+			attest, release, "      - name: SBOM\n        run: sign attest -type cyclonedx -predicate f.cdx.json f\n"),
 			gate:     attestgate.Gate{RequireSBOM: true},
 			problems: []string{"release.yml/release/Release: publishes with no SBOM"}},
 		"an SBOM is no provenance": {workflow: workflow("workflow_dispatch", "id-token: write", "", "",
-			"      - name: SBOM\n        run: cosign attest-blob --yes --type cyclonedx --predicate f.cdx.json f\n", release),
+			"      - name: SBOM\n        run: sign attest -type cyclonedx -predicate f.cdx.json f\n", release),
 			gate:     attestgate.Gate{RequireSBOM: true},
 			problems: []string{"release.yml/release/Release: publishes with no provenance"}},
 		"a task attests both": {workflow: workflow("workflow_dispatch", "id-token: write", "", "",
