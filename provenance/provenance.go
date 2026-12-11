@@ -1,6 +1,6 @@
 // Package provenance writes the SLSA v1 provenance predicate of a build that ran in a GitHub
 // Actions workflow: which workflow, at which commit, asked by what, and every input its
-// repository's versions.yaml pins. cosign attest-blob --type slsaprovenance1 wraps it in a
+// repository's versions.yaml pins. sign attest -type slsaprovenance1 (package sign) wraps it in a
 // statement over the files and signs that, so what a verifier reads is who built a file and from
 // what, signed by the workflow that did.
 //
@@ -163,7 +163,7 @@ func Pinned(e versions.Entry) ResourceDescriptor {
 	return rd
 }
 
-// JSON is the predicate as cosign attest-blob --predicate reads it, indented: map keys in order,
+// JSON is the predicate as sign attest -predicate reads it, indented: map keys in order,
 // so the same predicate is the same bytes.
 func (p Predicate) JSON() ([]byte, error) {
 	b, err := json.MarshalIndent(p, "", "  ")
