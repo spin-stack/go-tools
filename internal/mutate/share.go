@@ -16,8 +16,13 @@ var testProcs int
 // Share divides the machine among jobs test processes run at once, each held to its share of the
 // cores and to memory bytes, with every process it starts; 0 is its share of what the run may take
 // now (available), which jobs at their bound at once and the one build beside them cannot pass,
-// and a negative is no bound. Call it once, before anything is asked.
+// and a negative is no bound. A jobs of 0, as many as the machine has room for, shares it as half
+// its cores' worth would: more start only while the cores and that memory are spare (room). Call
+// it once, before anything is asked.
 func Share(jobs int, memory int64) {
+	if jobs <= 0 {
+		jobs = runtime.NumCPU() / 2
+	}
 	testProcs = max(runtime.NumCPU()/max(jobs, 1), 1)
 	if memory == 0 {
 		// The build is one more: it runs beside the jobs, and is held to no share (building).

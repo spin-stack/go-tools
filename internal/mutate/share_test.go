@@ -41,12 +41,15 @@ func TestEachJobIsHeldToItsShareOfTheCores(t *testing.T) {
 	if want := max(runtime.NumCPU()/2, 1); testProcs != want {
 		t.Errorf("two jobs are held to %d core(s) each, want %d", testProcs, want)
 	}
-	// One job, or a -j of nothing, is the whole machine.
-	for _, jobs := range []int{1, 0} {
-		share(t, jobs)
-		if testProcs != runtime.NumCPU() {
-			t.Errorf("-j %d holds its job to %d core(s), want all %d", jobs, testProcs, runtime.NumCPU())
-		}
+	// One job is the whole machine.
+	share(t, 1)
+	if testProcs != runtime.NumCPU() {
+		t.Errorf("-j 1 holds its job to %d core(s), want all %d", testProcs, runtime.NumCPU())
+	}
+	// A -j of nothing, the machine's to say, shares it as half its cores' worth would.
+	share(t, 0)
+	if want := max(runtime.NumCPU()/max(runtime.NumCPU()/2, 1), 1); testProcs != want {
+		t.Errorf("-j 0 holds its job to %d core(s), want %d", testProcs, want)
 	}
 	share(t, 1<<20)
 	env := testEnv("A=b")
@@ -98,7 +101,7 @@ func TestTheBuildHasNoDirectory(t *testing.T) {
 		}
 	}
 	t.Setenv("GOFLAGS", "-tags=marked")
-	c, err := Cover(t.Context(), dir, "2m", Slots(t.TempDir(), 1))
+	c, err := Cover(t.Context(), dir, "2m", NewSlots(t.TempDir(), 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +116,7 @@ func TestEveryTestProcessIsHeldToItsShare(t *testing.T) {
 	dir := oneProc(t)
 	share(t, 1<<20)
 
-	c, err := Cover(t.Context(), dir, "1m", Slots(t.TempDir(), 1))
+	c, err := Cover(t.Context(), dir, "1m", NewSlots(t.TempDir(), 1))
 	if err != nil {
 		t.Fatal(err)
 	}

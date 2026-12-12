@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,15 +58,19 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 	// One budget of test processes for the whole run, which measuring coverage draws on too: a
 	// mutation's run and each package's coverage each had one of their own, and ten mutations
 	// measuring ten tests each were a hundred test processes and as many PostgreSQL containers.
-	// Each slot is a tree of its own (Tree), which the process holding it runs in.
-	slots := Slots(filepath.Join(work, "trees"), max(jobs, 1)) // mutate-exempt: how many run at once, not what they say
-	// Builds go one at a time, beside the test processes (building).
-	b := &builds{work: work, bins: map[string]*importerBinary{}}
+	// Each slot is a tree of its own (Tree), which the process holding it runs in. A jobs of 0 is
+	// as many as the machine has room for.
+	slots := NewSlots(filepath.Join(work, "trees"), max(jobs, 0))
+	// Builds go beside the test processes, as many as the machine has room for (building). What a
+	// run measures once and every edit reads - a listing, an importer's binary and its run with
+	// nothing broken - is measured under ctx, never under one edit's asking, which ends as soon as
+	// another of its importers refuses the edit (first), and would leave the measure failed for all.
+	b := &builds{ctx: ctx, work: work, bins: map[string]*importerBinary{}}
 	unbroken := NewUnbroken()
 	covers := &coverages{by: map[string]*coverage{}, timeout: timeout, slots: slots, unbroken: unbroken}
 	byDir, dirs := byPackage(chosen)
-	baselines := &importerBaselines{byDir: map[string]func() importerBaseline{}, ceiling: ceiling, unbroken: NewUnbroken()}
-	listed := &listings{by: map[string]func() ([]byte, error){}}
+	baselines := &importerBaselines{ctx: ctx, byDir: map[string]func() importerBaseline{}, ceiling: ceiling, unbroken: NewUnbroken()}
+	listed := &listings{ctx: ctx, by: map[string]func() ([]byte, error){}}
 	results := make(chan result)
 	var wg sync.WaitGroup
 	for i, dir := range dirs {
@@ -92,13 +95,7 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 	}
 	sort.Slice(t.Survived, func(i, j int) bool { return t.Survived[i].String() < t.Survived[j].String() })
 	// Every process is done, so every tree is back.
-	wrote := map[string]bool{}
-	for range cap(slots) {
-		for _, path := range (<-slots).Wrote() {
-			wrote[path] = true
-		}
-	}
-	t.Wrote = slices.Sorted(maps.Keys(wrote))
+	t.Wrote = slots.Wrote()
 	if len(t.Wrote) > 0 {
 		_, _ = fmt.Fprintf(w, "  the tests left or changed these in their copy of the module, and not in the source: %s\n",
 			strings.Join(t.Wrote, ", "))
@@ -185,34 +182,39 @@ func byPackage(chosen []Mutation) (map[string][]Mutation, []string) {
 // listings answers each go list over the source once a run: what it reads, the files a package
 // has and where it is, no edit changes, and every mutation of a package asked it again.
 type listings struct {
-	mu sync.Mutex
-	by map[string]func() ([]byte, error)
+	ctx context.Context //nolint:containedctx // the run's, which every listing is measured under
+	mu  sync.Mutex
+	by  map[string]func() ([]byte, error)
 }
 
-// list is go list with args in dir; a nil l lists each time.
+// list is go list with args in dir: once a run under the run's context, or where l is nil, each
+// time under ctx.
 func (l *listings) list(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	run := func() ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...) //nolint:gosec // go list over this repository's packages
-		cmd.Dir = dir
-		return output("listing", cmd)
-	}
 	if l == nil {
-		return run()
+		return goList(ctx, dir, args...)
 	}
 	key := dir + "\x00" + strings.Join(args, "\x00")
 	l.mu.Lock()
 	listed := l.by[key]
 	if listed == nil {
-		listed = sync.OnceValues(run)
+		listed = sync.OnceValues(func() ([]byte, error) { return goList(l.ctx, dir, args...) })
 		l.by[key] = listed
 	}
 	l.mu.Unlock()
 	return listed()
 }
 
+// goList is go list with args in dir.
+func goList(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...) //nolint:gosec // go list over this repository's packages
+	cmd.Dir = dir
+	return output("listing", cmd)
+}
+
 // importerBaselines shares each original test run between all mutations that reach the importer.
 // The caller already holds a tree, so the first check can finish even when every slot is in use.
 type importerBaselines struct {
+	ctx      context.Context //nolint:containedctx // the run's, which every baseline is measured under
 	mu       sync.Mutex
 	byDir    map[string]func() importerBaseline
 	ceiling  time.Duration
@@ -227,11 +229,11 @@ type importerBaseline struct {
 
 var errBrokenImporter = errors.New("an importer's tests fail with nothing broken")
 
-func (b *importerBaselines) check(ctx context.Context, tree *Tree, dir string) importerBaseline {
+func (b *importerBaselines) check(tree *Tree, dir string) importerBaseline {
 	b.mu.Lock()
 	baseline := b.byDir[dir]
 	if baseline == nil {
-		baseline = sync.OnceValue(func() importerBaseline { return b.measure(ctx, tree, dir) })
+		baseline = sync.OnceValue(func() importerBaseline { return b.measure(b.ctx, tree, dir) })
 		b.byDir[dir] = baseline
 	}
 	b.mu.Unlock()
@@ -296,7 +298,7 @@ type pkgRun struct {
 	// multiple of.
 	ceiling   time.Duration
 	unbroken  *Unbroken
-	slots     chan *Tree
+	slots     *Slots
 	builds    *builds
 	importers []string
 	baselines *importerBaselines
@@ -308,9 +310,12 @@ type pkgRun struct {
 // run builds the package's schema and puts each mutation in it to the binary, and each it could
 // not build to the tests alone, all side by side within the slots.
 func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
-	building <- struct{}{}
-	s, err := Schemata(ctx, p.dir, ms, filepath.Join(p.work, "schema"))
-	<-building
+	var s *Schema
+	err := building.enter(ctx)
+	if err == nil {
+		s, err = Schemata(ctx, p.dir, ms, filepath.Join(p.work, "schema"))
+		building.leave()
+	}
 	if ctx.Err() != nil {
 		for _, m := range ms {
 			p.results <- result{m: m, err: ctx.Err()}
@@ -343,10 +348,10 @@ func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
 	}
 	for i, m := range s.Alone {
 		wg.Go(func() {
-			tree := <-p.slots
-			defer func() { p.slots <- tree }()
+			// Run takes a slot for each run of tests it starts: holding one here while it waited
+			// for another, for an importer, would let edits alone hold every slot and wait for ever.
 			answer, err := runAlone(ctx, m, filepath.Join(p.work, "alone-"+strconv.Itoa(i)),
-				Asked{Timeout: p.timeout, Unbroken: p.unbroken, Importers: p.importers, Tree: tree, baselines: p.baselines, listed: p.listed}, c, p.out)
+				Asked{Timeout: p.timeout, Unbroken: p.unbroken, Importers: p.importers, slots: p.slots, baselines: p.baselines, listed: p.listed}, c, p.out)
 			p.results <- stopped(ctx, result{m: m, answer: answer, err: err})
 		})
 	}
@@ -379,32 +384,74 @@ func (p pkgRun) built(ctx context.Context, m Mutation, s *Schema, c *Coverage) (
 		if c != nil {
 			reaching = c.Reaching(m)
 		}
-		if reaching == nil || len(reaching) > 0 {
-			tree := <-p.slots
-			answer, err := Ask(ctx, tree, s.Binary, p.dir, m.ID, p.unbroken.allowance(p.dir, reaching, p.ceiling), reaching)
-			p.slots <- tree
-			if err != nil || answer.Outcome != Survived {
-				return answer, err
+		// Every test where coverage could not say which reach the edit; else those that do, in
+		// groups side by side (Unbroken.packed).
+		groups := [][]string{nil}
+		if reaching != nil {
+			groups = p.unbroken.packed(p.dir, reaching)
+		}
+		answer, err := first(ctx, len(groups), func(ctx context.Context, i int) (Answer, error) {
+			tree, err := p.slots.take(ctx)
+			if err != nil {
+				return Answer{}, err
 			}
-		}
-	}
-	for _, importer := range p.importers {
-		bin, dir := p.builds.importer(ctx, p.dir, importer, s.Overlay)
-		if bin == "" {
-			continue
-		}
-		tree := <-p.slots
-		answer, err := p.askImporter(ctx, tree, bin, dir, m.ID)
-		p.slots <- tree
+			defer p.slots.give(tree)
+			return Ask(ctx, tree, s.Binary, p.dir, m.ID, p.unbroken.allowance(p.dir, groups[i], p.ceiling), groups[i])
+		})
 		if err != nil || answer.Outcome != Survived {
 			return answer, err
+		}
+	}
+	return first(ctx, len(p.importers), func(ctx context.Context, i int) (Answer, error) {
+		bin, dir := p.builds.importer(p.dir, p.importers[i], s.Overlay)
+		if bin == "" {
+			return Answer{Outcome: Survived}, nil
+		}
+		tree, err := p.slots.take(ctx)
+		if err != nil {
+			return Answer{}, err
+		}
+		defer p.slots.give(tree)
+		return p.askImporter(ctx, tree, bin, dir, m.ID)
+	})
+}
+
+// first asks n side by side, and answers the first that is not a survivor - a refusal, a stop, or
+// an error - once it has stopped the rest, whose answers then say nothing; Survived where every one
+// is. An edit its own package's tests let through was asked of its importers one after another,
+// each a build and a run, and those of an edit of spin's auth server took 2m32s while the run's
+// other slots stood empty.
+func first(ctx context.Context, n int, ask func(ctx context.Context, i int) (Answer, error)) (Answer, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	type asked struct {
+		answer Answer
+		err    error
+	}
+	answers := make(chan asked, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			answer, err := ask(ctx, i)
+			answers <- asked{answer, err}
+		})
+	}
+	// The rest stopped, and every process this started gone, before the answer is: a tree is
+	// given back only then.
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+	for range n {
+		a := <-answers
+		if a.err != nil || a.answer.Outcome != Survived {
+			return a.answer, a.err
 		}
 	}
 	return Answer{Outcome: Survived}, nil
 }
 
 func (p pkgRun) askImporter(ctx context.Context, tree *Tree, bin, dir string, id int) (Answer, error) {
-	baseline := p.baselines.check(ctx, tree, dir)
+	baseline := p.baselines.check(tree, dir)
 	if baseline.err != nil {
 		return Answer{}, baseline.err
 	}
@@ -416,6 +463,7 @@ func (p pkgRun) askImporter(ctx context.Context, tree *Tree, bin, dir string, id
 
 // builds is the importers' binaries the run made, each once.
 type builds struct {
+	ctx  context.Context //nolint:containedctx // the run's, which every binary is built under
 	work string
 	mu   sync.Mutex
 	bins map[string]*importerBinary
@@ -428,7 +476,7 @@ type importerBinary struct {
 
 // importer is importer's test binary with the schema of the package in dir, and the directory it
 // runs in; an empty binary where it has no tests or would not build, which asks it nothing.
-func (b *builds) importer(ctx context.Context, dir, importer, overlay string) (string, string) {
+func (b *builds) importer(dir, importer, overlay string) (string, string) {
 	key := dir + " " + importer
 	b.mu.Lock()
 	ib := b.bins[key]
@@ -440,7 +488,7 @@ func (b *builds) importer(ctx context.Context, dir, importer, overlay string) (s
 	b.mu.Unlock()
 	ib.once.Do(func() {
 		var err error
-		ib.bin, ib.dir, err = ImporterBinary(ctx, importer, overlay, filepath.Join(b.work, "importer-"+strconv.Itoa(n)+".test"))
+		ib.bin, ib.dir, err = ImporterBinary(b.ctx, importer, overlay, filepath.Join(b.work, "importer-"+strconv.Itoa(n)+".test"))
 		if err != nil { // mutate-exempt: what is said on stderr; an importer with no binary asks nothing either way
 			fmt.Fprintf(os.Stderr, "  (%v)\n", err)
 		}
@@ -479,7 +527,7 @@ type coverages struct {
 	mu       sync.Mutex
 	by       map[string]*coverage
 	timeout  string
-	slots    chan *Tree
+	slots    *Slots
 	unbroken *Unbroken
 }
 

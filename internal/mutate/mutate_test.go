@@ -577,7 +577,7 @@ func G() int {
 // says which, per test.
 func TestAnEditIsPutToTheTestsThatReachIt(t *testing.T) {
 	dir := refuses(t)
-	c, err := mutate.Cover(t.Context(), dir, "2m", mutate.Slots(t.TempDir(), 2))
+	c, err := mutate.Cover(t.Context(), dir, "2m", mutate.NewSlots(t.TempDir(), 2))
 	require.NoError(t, err)
 	require.NotNil(t, c)
 	file := filepath.Join(dir, "code.go")
@@ -852,7 +852,7 @@ func TestAnEditOfACaseIsAskedOfTheTestsThatReachItsSwitch(t *testing.T) {
 		plan[i].ID = i + 1
 	}
 
-	c, err := mutate.Cover(t.Context(), dir, "2m", mutate.Slots(t.TempDir(), 2))
+	c, err := mutate.Cover(t.Context(), dir, "2m", mutate.NewSlots(t.TempDir(), 2))
 	require.NoError(t, err)
 	reach := map[string][]string{
 		"Sign":  {"TestSignOfMinusOne", "TestSignOfOne", "TestSignOfZero"},
@@ -934,7 +934,7 @@ func TestNothing(t *testing.T) {}
 		plan[i].ID = i + 1
 	}
 
-	c, err := mutate.Cover(t.Context(), dir, "2m", mutate.Slots(t.TempDir(), 2))
+	c, err := mutate.Cover(t.Context(), dir, "2m", mutate.NewSlots(t.TempDir(), 2))
 	require.NoError(t, err)
 	for _, m := range plan {
 		assert.Equal(t, []string{"TestChild"}, c.Reaching(m), "%s: the tests asked", m)
