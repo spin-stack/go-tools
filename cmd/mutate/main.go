@@ -16,7 +16,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -40,9 +39,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	base := fs.String("base", "origin/main", "what the diff is against")
 	maxRuns := fs.Int("max", 12, "how many mutations to run, at most: each is a build and a package's tests")
 	timeout := fs.String("timeout", "5m", "how long one package's tests may take at most: a test or a run is stopped at four times what it took unbroken, plus 10s, where sooner")
-	// Half the machine: each is a build and a test binary, and a database package's tests hold
-	// connections of their own.
-	jobs := fs.Int("j", max(runtime.NumCPU()/2, 1), "how many mutations run at once") // mutate-exempt: how many run at once, not what they say
+	// 0 is the machine's to say: a test of a database package mostly waits, and half the cores'
+	// worth left the rest idle (mutate.NewSlots).
+	jobs := fs.Int("j", 0, "how many test processes run at once; 0 for as many as the machine has room for, from half its cores to twice them") // mutate-exempt: how many run at once, not what they say
 	// A test binary's memory is bounded by nothing else: -timeout is time, and an edit that makes
 	// a loop append for ever has the machine long before it runs out.
 	mem := fs.Float64("mem", 0, "how many GiB one test process and what it starts may hold, 0 for its share of the memory free when the run starts, negative for no bound (Linux)") // mutate-exempt: how much a test may hold, not what it says

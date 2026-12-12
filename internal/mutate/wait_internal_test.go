@@ -84,7 +84,7 @@ func TestAnEditThatHangsItsTestIsStoppedAtItsAllowance(t *testing.T) {
 	}
 
 	unbroken := NewUnbroken()
-	covers := &coverages{by: map[string]*coverage{}, timeout: "10m", slots: Slots(t.TempDir(), 1), unbroken: unbroken}
+	covers := &coverages{by: map[string]*coverage{}, timeout: "10m", slots: NewSlots(t.TempDir(), 1), unbroken: unbroken}
 	covers.of(t.Context(), dir)
 	answer, err := runAlone(t.Context(), m, t.TempDir(), Asked{Timeout: "10m", Unbroken: unbroken, Tree: NewTree(t.TempDir())}, nil, &said)
 	if err != nil {
@@ -108,7 +108,7 @@ func TestAnUnboundedRunStopsATestAtItsOwnAllowance(t *testing.T) {
 	shortMargin(t)
 	dir, _, m := settles(t, 0, 0, true, "- becomes +")
 	unbroken := NewUnbroken()
-	covers := &coverages{by: map[string]*coverage{}, timeout: "10m", slots: Slots(t.TempDir(), 1), unbroken: unbroken}
+	covers := &coverages{by: map[string]*coverage{}, timeout: "10m", slots: NewSlots(t.TempDir(), 1), unbroken: unbroken}
 	covers.of(t.Context(), dir)
 	// What stops the run where the edit's test is not: past it, the run fails, and the test says so.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

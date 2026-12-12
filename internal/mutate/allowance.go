@@ -2,6 +2,7 @@ package mutate
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"maps"
 	"path/filepath"
@@ -91,6 +92,45 @@ func (u *Unbroken) allowance(dir string, only []string, ceiling time.Duration) A
 		a.Run = slack*run + margin
 	}
 	return a
+}
+
+// packed is only, tests of the package in dir, in groups each run in a process of its own: those
+// measured in groups that took no longer together than the longest of them alone, each the
+// longest left first into the first group it fits, and those not measured in one more. A test
+// binary runs its tests in the order of its source, not -test.run's, so an edit that only the last
+// of fifty tests refuses waited for the other forty-nine: one of spin's workspace server took
+// 3m27s in one process, its other slots empty, where its longest test takes a minute.
+func (u *Unbroken) packed(dir string, only []string) [][]string {
+	u.mu.Lock()
+	tests := u.tests[absDir(dir)]
+	u.mu.Unlock()
+	var measured, unmeasured []string
+	var longest time.Duration
+	for _, test := range only {
+		took, ok := tests[test]
+		if !ok {
+			unmeasured = append(unmeasured, test)
+			continue
+		}
+		measured = append(measured, test)
+		longest = max(longest, took)
+	}
+	slices.SortStableFunc(measured, func(a, b string) int { return cmp.Compare(tests[b], tests[a]) })
+	var groups [][]string
+	var sums []time.Duration
+	for _, test := range measured {
+		i := slices.IndexFunc(sums, func(sum time.Duration) bool { return sum+tests[test] <= longest })
+		if i < 0 {
+			groups, sums = append(groups, nil), append(sums, 0)
+			i = len(groups) - 1
+		}
+		groups[i] = append(groups[i], test)
+		sums[i] += tests[test]
+	}
+	if len(unmeasured) > 0 {
+		groups = append(groups, unmeasured)
+	}
+	return groups
 }
 
 // sum is the time of the tests of only, or all where only is nil; false where one was not

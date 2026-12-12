@@ -35,6 +35,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -846,9 +847,11 @@ type Asked struct {
 	// Importers are the packages asked when the package's own tests let the edit through.
 	Importers []string
 	// Tree is where the tests run, the caller's to hold for the call; nil is one of the call's
-	// own. Never the package's own directory (Tree says why).
+	// own. Never the package's own directory (Tree says why). Unused where slots is set.
 	Tree *Tree
 
+	// slots is the run's test processes, one taken for each run of tests this starts.
+	slots     *Slots
 	baselines *importerBaselines
 	listed    *listings
 }
@@ -873,14 +876,18 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 	if !tests && len(a.Importers) == 0 {
 		return Answer{Outcome: Untested}, nil
 	}
-	tree := a.Tree
-	if tree == nil {
-		work, err := os.MkdirTemp("", "mutate-tree-")
-		if err != nil {
-			return Answer{}, err
+	slots := a.slots
+	if slots == nil {
+		tree := a.Tree
+		if tree == nil {
+			work, err := os.MkdirTemp("", "mutate-tree-")
+			if err != nil {
+				return Answer{}, err
+			}
+			defer func() { _ = os.RemoveAll(work) }()
+			tree = NewTree(work)
 		}
-		defer func() { _ = os.RemoveAll(work) }()
-		tree = NewTree(work)
+		slots = &Slots{room: fixedRoom(1), free: []*Tree{tree}, all: []*Tree{tree}}
 	}
 	// The package's own tests are named from its directory; its importers, from the module's
 	// root, from where this runs.
@@ -898,33 +905,54 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 	if len(a.Importers) > 0 {
 		runs = append(runs, testRun{pkgs: a.Importers, what: "the importers' tests", baselines: a.baselines})
 	}
-	var said strings.Builder
+	// What each run of tests said, in the order each ended.
+	var (
+		mu   sync.Mutex
+		said strings.Builder
+	)
+	saying := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return said.String()
+	}
 	for _, set := range runs {
 		listed, err := a.listed.list(ctx, set.dir, append([]string{"-f", "{{.ImportPath}} {{.Dir}}"}, set.pkgs...)...)
 		if err != nil {
-			return Answer{Said: said.String()}, fmt.Errorf("mutate: listing %s: %w", strings.Join(set.pkgs, " "), err)
+			return Answer{Said: saying()}, fmt.Errorf("mutate: listing %s: %w", strings.Join(set.pkgs, " "), err)
 		}
-		for line := range strings.SplitSeq(strings.TrimSpace(string(listed)), "\n") {
-			path, pkgDir, _ := strings.Cut(line, " ")
+		lines := strings.Split(strings.TrimSpace(string(listed)), "\n")
+		// The importers side by side (first), each in a tree of its own.
+		answer, err := first(ctx, len(lines), func(ctx context.Context, i int) (Answer, error) {
+			path, pkgDir, _ := strings.Cut(lines[i], " ")
+			tree, err := slots.take(ctx)
+			if err != nil {
+				return Answer{}, err
+			}
+			defer slots.give(tree)
 			unbroken := a.Unbroken
 			if set.baselines != nil {
-				baseline := set.baselines.check(ctx, tree, pkgDir)
+				baseline := set.baselines.check(tree, pkgDir)
 				if baseline.err != nil {
-					return Answer{Said: said.String()}, baseline.err
+					return Answer{}, baseline.err
 				}
 				if !baseline.usable {
-					continue
+					return Answer{Outcome: Survived}, nil
 				}
 				unbroken = set.baselines.unbroken
 			}
-			answer, err := runPackage(ctx, tree, path, pkgDir, set.dir, set.what, set.only, unbroken.allowance(pkgDir, set.only, ceiling), a.Overlay, &said)
-			if err != nil || answer.Outcome != Survived {
-				answer.Said = said.String()
-				return answer, err
-			}
+			var own strings.Builder
+			answer, err := runPackage(ctx, tree, path, pkgDir, set.dir, set.what, set.only, unbroken.allowance(pkgDir, set.only, ceiling), a.Overlay, &own)
+			mu.Lock()
+			said.WriteString(own.String())
+			mu.Unlock()
+			return answer, err
+		})
+		if err != nil || answer.Outcome != Survived {
+			answer.Said = saying()
+			return answer, err
 		}
 	}
-	return Answer{Outcome: Survived, Said: said.String()}, nil
+	return Answer{Outcome: Survived, Said: saying()}, nil
 }
 
 // runPackage builds the tests of the package at path, from dir, and runs them in the tree's copy
@@ -942,7 +970,7 @@ func runPackage(ctx context.Context, tree *Tree, path, pkgDir, dir, what string,
 	build := exec.CommandContext(ctx, "go", append(args, path)...) //nolint:gosec // go test over this repository's packages
 	build.Dir = dir
 	workIn(build, filepath.Dir(bin))
-	out, err := compile("alone: build "+what, build)
+	out, err := compile(ctx, "alone: build "+what, build)
 	said.Write(out)
 	// A build the cancellation killed failed, and would read as the edit not building.
 	if err := ctx.Err(); err != nil {

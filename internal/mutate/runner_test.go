@@ -303,10 +303,10 @@ func notes(t *testing.T) string {
 	return dir
 }
 
-// An edit the package's own tests let through is asked of every importer in turn, until one
+// An edit the package's own tests let through is asked of its importers, side by side, until one
 // refuses it: lib's test calls Double and checks nothing, also's the same, and use's holds it. In
 // the package's binary and its importers', and built alone.
-func TestAnEditItsOwnTestsLetThroughIsAskedOfEachImporterInTurn(t *testing.T) {
+func TestAnEditItsOwnTestsLetThroughIsAskedOfItsImporters(t *testing.T) {
 	layered(t)
 	importers := []string{"./also", "./use"}
 	plan, err := mutate.Plan(filepath.Join("lib", "lib.go"), map[int]bool{4: true})
@@ -324,8 +324,9 @@ func TestAnEditItsOwnTestsLetThroughIsAskedOfEachImporterInTurn(t *testing.T) {
 	require.NoError(t, err)
 	outcome, out := runTests(t, plan[0], mutate.Asked{Overlay: overlay, Timeout: "2m", Importers: importers})
 	assert.Equal(t, mutate.Killed, outcome, "built alone, %s was not refused by use: %s", plan[0], out)
-	// Each package is named as go test names it, with what it said.
-	for _, verdict := range []string{"ok  \texample.com/layered/lib\n", "ok  \texample.com/layered/also\n", "FAIL\texample.com/layered/use\n"} {
+	// Each package that answered is named as go test names it, with what it said; also may not
+	// have, once use refused the edit.
+	for _, verdict := range []string{"ok  \texample.com/layered/lib\n", "FAIL\texample.com/layered/use\n"} {
 		assert.Contains(t, out, verdict, "the packages asked are not each named with their answer")
 	}
 }

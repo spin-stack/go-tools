@@ -1,10 +1,12 @@
 package mutate
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,18 +59,24 @@ func combined(what string, cmd *exec.Cmd) ([]byte, error) {
 	return out, err
 }
 
-// building is the run's one build at a time: go parallelises a build across the machine already,
-// and two at once each compiled across all of it. Every go build and go test -c this package starts
-// waits for it, and none is held to a test process's share of the memory, which a cold build of a
-// large package passed: spin's mutation lane stopped in a baseline build at its 3.2 GiB, and was
-// then held to two jobs and GOMAXPROCS=2, which slowed its tests as well (spin-stack/spin#2648).
-// A build is never asked about an edit's behaviour, so there is no runaway for a bound to stop.
-var building = make(chan struct{}, 1)
+// building is the run's builds at once: one whatever the machine is doing, and more while it has
+// room (room), up to half its cores' worth, since go parallelises a build across the machine
+// already. A build is held to no test process's share of the memory, which a cold build of a large
+// package passed: spin's mutation lane stopped in a baseline build at its 3.2 GiB, and was then
+// held to two jobs and GOMAXPROCS=2, which slowed its tests as well (spin-stack/spin#2648); the
+// room is what has the memory for one more. One at a time was the run's longest wait: an edit
+// asked of 65 importers built each one after another, 5 min of spin's mutation lane's 23
+// (48976380071), with the machine's cores idle. A build is never asked about an edit's behaviour,
+// so there is no runaway for a bound to stop.
+var building = machineRoom(1, runtime.NumCPU()/2)
 
-// compile is cmd, a go build or go test -c, run once no other build is: combined, counted under what.
-func compile(what string, cmd *exec.Cmd) ([]byte, error) {
-	building <- struct{}{}
-	defer func() { <-building }()
+// compile is cmd, a go build or go test -c, run once there is room for another build: combined,
+// counted under what.
+func compile(ctx context.Context, what string, cmd *exec.Cmd) ([]byte, error) {
+	if err := building.enter(ctx); err != nil {
+		return nil, err
+	}
+	defer building.leave()
 	return combined(what, cmd)
 }
 

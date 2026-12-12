@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -44,14 +46,66 @@ func NewTree(dir string) *Tree {
 	return &Tree{dir: dir, copies: map[string]*treeCopy{}, wrote: map[string]bool{}}
 }
 
-// Slots is n trees under dir, each a directory of its own: a run's budget of test processes, and
-// where each runs.
-func Slots(dir string, n int) chan *Tree {
-	slots := make(chan *Tree, n)
-	for i := range n {
-		slots <- NewTree(filepath.Join(dir, strconv.Itoa(i)))
+// Slots is a run's test processes, each in a tree of its own (Tree), made the first time one more
+// is wanted and used again after: a tree is a copy of the module.
+type Slots struct {
+	room *room
+	dir  string
+	mu   sync.Mutex
+	free []*Tree
+	all  []*Tree
+}
+
+// NewSlots is n test processes at once, in trees under dir; n of 0 is as many as the machine has
+// room for (room), from half its cores' worth, today's measure of a test process, to twice its
+// cores': past that the run's one PostgreSQL holds the connections of more test processes than
+// were ever measured beside each other, and a test refused for want of one reads as an edit
+// refused.
+func NewSlots(dir string, n int) *Slots {
+	r := fixedRoom(n)
+	if n <= 0 {
+		r = machineRoom(runtime.NumCPU()/2, 2*runtime.NumCPU())
 	}
-	return slots
+	return &Slots{room: r, dir: dir}
+}
+
+// take is a tree no other process runs in, once there is room for one more.
+func (s *Slots) take(ctx context.Context) (*Tree, error) {
+	if err := s.room.enter(ctx); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := len(s.free); n > 0 {
+		t := s.free[n-1]
+		s.free = s.free[:n-1]
+		return t, nil
+	}
+	t := NewTree(filepath.Join(s.dir, strconv.Itoa(len(s.all))))
+	s.all = append(s.all, t)
+	return t, nil
+}
+
+// give puts back what take gave.
+func (s *Slots) give(t *Tree) {
+	s.mu.Lock()
+	s.free = append(s.free, t)
+	s.mu.Unlock()
+	s.room.leave()
+}
+
+// Wrote is every file the tests left, changed or removed in any of the trees, by its path in the
+// source, sorted. Called once every process is done.
+func (s *Slots) Wrote() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wrote := map[string]bool{}
+	for _, t := range s.all {
+		for _, path := range t.Wrote() {
+			wrote[path] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(wrote))
 }
 
 // Wrote is every file the tests left, changed or removed in the tree, by its path in the source,

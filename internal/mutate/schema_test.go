@@ -170,7 +170,7 @@ func TestAnEditInTheSchemaIsAnsweredAsItIsAlone(t *testing.T) {
 	outcome, out := askTests(t, s.Binary, dir, 0, "2m", nil)
 	require.Equal(t, mutate.Survived, outcome, "with no edit on, the package failed its own tests: %s", out)
 
-	covered, err := mutate.Cover(t.Context(), dir, "2m", mutate.Slots(t.TempDir(), 2))
+	covered, err := mutate.Cover(t.Context(), dir, "2m", mutate.NewSlots(t.TempDir(), 2))
 	require.NoError(t, err)
 	killed := 0
 	for _, m := range s.Built {

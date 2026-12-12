@@ -80,7 +80,7 @@ func inAny(spans []span, p place) bool {
 // of its own per package multiplied with theirs, and a database package's tests start a
 // PostgreSQL per process. Nil where the package has no tests, or they would not build - Run then
 // asks every test, as it would without this.
-func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverage, error) {
+func Cover(ctx context.Context, dir, timeout string, slots *Slots) (*Coverage, error) {
 	work, err := os.MkdirTemp("", "mutate-cover-")
 	if err != nil {
 		return nil, err
@@ -90,7 +90,7 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 	build := exec.CommandContext(ctx, "go", "test", "-c", "-cover", "-covermode=set", "-o", bin, ".")
 	build.Dir = dir
 	workIn(build, work)
-	out, err := compile("cover: build the package's tests", build)
+	out, err := compile(ctx, "cover: build the package's tests", build)
 	if err != nil {
 		return nil, fmt.Errorf("mutate: building %s's tests with coverage: %w: %s", dir, err, out)
 	}
@@ -103,17 +103,9 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 	if err != nil {
 		return nil, fmt.Errorf("mutate: naming %s: %w", dir, err)
 	}
-	list := exec.CommandContext(ctx, bin, "-test.list", ".*") //nolint:gosec // the binary this built
-	list.Dir = dir                                            // mutate-exempt: listing runs no test, so where it runs changes nothing it says
-	listed, err := output("listing", list)
+	tests, err := testsOf(ctx, bin, dir)
 	if err != nil {
-		return nil, fmt.Errorf("mutate: listing %s's tests: %w", dir, err)
-	}
-	var tests []string
-	for name := range strings.FieldsSeq(string(listed)) {
-		if runByDefault(name) {
-			tests = append(tests, name)
-		}
+		return nil, err
 	}
 
 	c := &Coverage{reached: map[string]map[string][]span{}, blocks: map[string][]span{}, failing: map[string]bool{},
@@ -122,9 +114,12 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 	var wg sync.WaitGroup
 	var treeErr, limitErr error
 	for i, test := range tests {
-		tree := <-slots
+		tree, err := slots.take(ctx)
+		if err != nil {
+			break // the cancellation, which is said once every test taken is done
+		}
 		wg.Go(func() {
-			defer func() { slots <- tree }()
+			defer slots.give(tree)
 			profile := filepath.Join(work, strconv.Itoa(i)+".cov")
 			// A test that runs the package in a child, re-executing its own binary, has the
 			// child write its counters here: the profile is the test process's alone.
@@ -206,6 +201,23 @@ func Cover(ctx context.Context, dir, timeout string, slots chan *Tree) (*Coverag
 		return nil, err
 	}
 	return c, nil
+}
+
+// testsOf is the tests bin, the package in dir's test binary, runs with no flag but -test.run.
+func testsOf(ctx context.Context, bin, dir string) ([]string, error) {
+	list := exec.CommandContext(ctx, bin, "-test.list", ".*") //nolint:gosec // the binary this built
+	list.Dir = dir                                            // mutate-exempt: listing runs no test, so where it runs changes nothing it says
+	listed, err := output("listing", list)
+	if err != nil {
+		return nil, fmt.Errorf("mutate: listing %s's tests: %w", dir, err)
+	}
+	var tests []string
+	for name := range strings.FieldsSeq(string(listed)) {
+		if runByDefault(name) {
+			tests = append(tests, name)
+		}
+	}
+	return tests, nil
 }
 
 // runByDefault is whether a run of a test binary with no flag but -test.run runs what -test.list
