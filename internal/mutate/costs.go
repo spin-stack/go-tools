@@ -45,11 +45,12 @@ func Costs() []Cost {
 	return out
 }
 
-// workIn has cmd, a go command, keep its work directory under dir, which the caller removes: the
-// go command removes its own as it exits, and killed when a run is stopped, it leaves one
-// (go-build*) in TMPDIR, with a package's compiled archives in it, for every build it was making.
-func workIn(cmd *exec.Cmd, dir string) {
-	cmd.Env = append(os.Environ(), "GOTMPDIR="+dir)
+// workIn has cmd, a go command, run in dir and keep its work directory under work, which the caller
+// removes: the go command removes its own as it exits, and killed when a run is stopped, it leaves
+// one (go-build*) in TMPDIR, with a package's compiled archives in it, for every build it was making.
+func workIn(cmd *exec.Cmd, dir, work string) {
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOTMPDIR="+work)
 }
 
 // combined is cmd's CombinedOutput, counted under what.

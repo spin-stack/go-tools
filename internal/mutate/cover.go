@@ -88,8 +88,7 @@ func Cover(ctx context.Context, dir, timeout string, slots *Slots) (*Coverage, e
 	defer func() { _ = os.RemoveAll(work) }()
 	bin := filepath.Join(work, "pkg.test")
 	build := exec.CommandContext(ctx, "go", "test", "-c", "-cover", "-covermode=set", "-o", bin, ".")
-	build.Dir = dir
-	workIn(build, work)
+	workIn(build, dir, work)
 	out, err := compile(ctx, "cover: build the package's tests", build)
 	if err != nil {
 		return nil, fmt.Errorf("mutate: building %s's tests with coverage: %w: %s", dir, err, out)

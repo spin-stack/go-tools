@@ -979,13 +979,12 @@ func (a Asked) slotsFor() (slots *Slots, done func(), err error) {
 // buildsWith is whether the package in dir builds with overlay in place.
 func buildsWith(ctx context.Context, dir, overlay string) (bool, error) {
 	build := exec.CommandContext(ctx, "go", "build", "-overlay", overlay, "-o", os.DevNull, ".")
-	build.Dir = dir
 	work, err := os.MkdirTemp("", "mutate-build-")
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	workIn(build, work)
+	workIn(build, dir, work)
 	_, err = compile(ctx, "alone: build the package", build)
 	// A build the cancellation killed failed, and would read as the edit not building.
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -1007,8 +1006,7 @@ func runPackage(ctx context.Context, tree *Tree, path, pkgDir, dir, what string,
 		args = append(args, "-overlay", overlay)
 	}
 	build := exec.CommandContext(ctx, "go", append(args, path)...) //nolint:gosec // go test over this repository's packages
-	build.Dir = dir
-	workIn(build, filepath.Dir(bin))
+	workIn(build, dir, filepath.Dir(bin))
 	out, err := compile(ctx, "alone: build "+what, build)
 	said.Write(out)
 	// A build the cancellation killed failed, and would read as the edit not building.
