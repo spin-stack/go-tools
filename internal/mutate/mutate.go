@@ -922,7 +922,7 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 				path, pkgDir, _ := strings.Cut(lines[i], " ")
 				unbroken := a.Unbroken
 				if set.baselines != nil {
-					baseline := set.baselines.check(tree, pkgDir)
+					baseline := set.baselines.check(tree, pkgDir, "")
 					if baseline.err != nil {
 						return Answer{}, baseline.err
 					}

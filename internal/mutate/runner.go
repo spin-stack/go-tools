@@ -229,18 +229,22 @@ type importerBaseline struct {
 
 var errBrokenImporter = errors.New("an importer's tests fail with nothing broken")
 
-func (b *importerBaselines) check(tree *Tree, dir string) importerBaseline {
+// check is the importer in dir's tests run with nothing broken, measured once: in bin, its test
+// binary with a package's schema, where there is one - with no edit switched on it is the original,
+// and building the importer again for this took as long as the schema's own build, 72 times over
+// in a run of spin's - else built from the source.
+func (b *importerBaselines) check(tree *Tree, dir, bin string) importerBaseline {
 	b.mu.Lock()
 	baseline := b.byDir[dir]
 	if baseline == nil {
-		baseline = sync.OnceValue(func() importerBaseline { return b.measure(b.ctx, tree, dir) })
+		baseline = sync.OnceValue(func() importerBaseline { return b.measure(b.ctx, tree, dir, bin) })
 		b.byDir[dir] = baseline
 	}
 	b.mu.Unlock()
 	return baseline()
 }
 
-func (b *importerBaselines) measure(ctx context.Context, tree *Tree, dir string) importerBaseline {
+func (b *importerBaselines) measure(ctx context.Context, tree *Tree, dir, bin string) importerBaseline {
 	root, err := moduleRoot(dir)
 	if err != nil {
 		return importerBaseline{err: err}
@@ -251,8 +255,14 @@ func (b *importerBaselines) measure(ctx context.Context, tree *Tree, dir string)
 	}
 	name := "./" + filepath.ToSlash(rel)
 	var said strings.Builder
-	answer, err := runPackage(ctx, tree, name, dir, root, "an importer's tests, unbroken",
-		nil, Allowance{Run: b.ceiling}, "", &said)
+	var answer Answer
+	if bin != "" {
+		answer, err = askBinary(ctx, tree, "schema: run an importer's tests, unbroken", bin, dir, testEnv(), nil, Allowance{Run: b.ceiling})
+		said.WriteString(answer.Said)
+	} else {
+		answer, err = runPackage(ctx, tree, name, dir, root, "an importer's tests, unbroken",
+			nil, Allowance{Run: b.ceiling}, "", &said)
+	}
 	if err != nil {
 		return importerBaseline{err: err}
 	}
@@ -450,7 +460,7 @@ func first(ctx context.Context, n int, ask func(ctx context.Context, i int) (Ans
 }
 
 func (p pkgRun) askImporter(ctx context.Context, tree *Tree, bin, dir string, id int) (Answer, error) {
-	baseline := p.baselines.check(tree, dir)
+	baseline := p.baselines.check(tree, dir, bin)
 	if baseline.err != nil {
 		return Answer{}, baseline.err
 	}
