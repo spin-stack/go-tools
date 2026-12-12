@@ -602,6 +602,8 @@ func TestAnEditIsPutToTheTestsThatReachIt(t *testing.T) {
 	outcome, out = runTests(t, broken, mutate.Asked{Overlay: overlay, Timeout: "2m"})
 	assert.Equal(t, mutate.Unbuildable, outcome, "an edit that does not build was counted: %s", out)
 	// And reached by none, it is not run at all.
+	overlay, err = mutate.Overlay(m, t.TempDir())
+	require.NoError(t, err)
 	outcome, out = runTests(t, m, mutate.Asked{Overlay: overlay, Timeout: "2m", Reaching: []string{}})
 	assert.Equal(t, mutate.Survived, outcome)
 	assert.Empty(t, out, "the package's tests ran for a line none of them reaches")

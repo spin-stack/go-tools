@@ -88,28 +88,31 @@ func (r *room) leave() {
 	r.freed = make(chan struct{})
 }
 
-// machineSpare is whether the machine has room for one more process: fewer threads runnable than
-// it has cores, and the memory for one more test process at its bound (memLimit) beside what runs.
+// machineSpare is whether this machine has room for one more process (spareIn). Where there is no
+// /proc/stat - not Linux - it never has: the floor alone.
 func machineSpare() bool {
-	stat, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return false // not Linux: the floor alone
-	}
+	stat, _ := os.ReadFile("/proc/stat")
+	return spareIn(stat, runtime.NumCPU(), available, memLimit)
+}
+
+// spareIn is whether a machine of cpus cores whose /proc/stat is stat has room for one more
+// process: no more threads runnable than its cores - procs_running counts the one reading it -
+// and, where limit bounds a test process (memLimit), more memory free than one more at its bound.
+func spareIn(stat []byte, cpus int, free func() int64, limit int64) bool {
 	running, ok := procsRunning(stat)
-	// procs_running counts the thread reading it.
-	if !ok || running-1 >= runtime.NumCPU() {
+	if !ok || running > cpus {
 		return false
 	}
-	return memLimit <= 0 || available() > memLimit
+	return limit <= 0 || free() > limit
 }
 
 // procsRunning is the runnable threads a /proc/stat says.
-func procsRunning(stat []byte) (int, bool) {
+func procsRunning(stat []byte) (n int, ok bool) {
 	for line := range bytes.Lines(stat) {
-		if rest, ok := bytes.CutPrefix(line, []byte("procs_running ")); ok {
-			n, err := strconv.Atoi(string(bytes.TrimSpace(rest)))
-			return n, err == nil
+		if rest, found := bytes.CutPrefix(line, []byte("procs_running ")); found {
+			parsed, err := strconv.Atoi(string(bytes.TrimSpace(rest)))
+			return parsed, err == nil
 		}
 	}
-	return 0, false
+	return n, ok
 }

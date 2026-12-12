@@ -121,8 +121,8 @@ func (u *Unbroken) packed(dir string, only []string) [][]string {
 	for _, test := range measured {
 		i := slices.IndexFunc(sums, func(sum time.Duration) bool { return sum+tests[test] <= longest })
 		if i < 0 {
-			groups, sums = append(groups, nil), append(sums, 0)
-			i = len(groups) - 1
+			groups, sums = append(groups, []string{test}), append(sums, tests[test])
+			continue
 		}
 		groups[i] = append(groups[i], test)
 		sums[i] += tests[test]

@@ -60,7 +60,7 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 	// measuring ten tests each were a hundred test processes and as many PostgreSQL containers.
 	// Each slot is a tree of its own (Tree), which the process holding it runs in. A jobs of 0 is
 	// as many as the machine has room for.
-	slots := NewSlots(filepath.Join(work, "trees"), max(jobs, 0))
+	slots := NewSlots(filepath.Join(work, "trees"), jobs)
 	// Builds go beside the test processes, as many as the machine has room for (building). What a
 	// run measures once and every edit reads - a listing, an importer's binary and its run with
 	// nothing broken - is measured under ctx, never under one edit's asking, which ends as soon as
