@@ -876,19 +876,14 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 	if !tests && len(a.Importers) == 0 {
 		return Answer{Outcome: Untested}, nil
 	}
-	slots := a.slots
-	if slots == nil {
-		tree := a.Tree
-		if tree == nil {
-			work, err := os.MkdirTemp("", "mutate-tree-")
-			if err != nil {
-				return Answer{}, err
-			}
-			defer func() { _ = os.RemoveAll(work) }()
-			tree = NewTree(work)
-		}
-		slots = &Slots{room: fixedRoom(1), free: []*Tree{tree}, all: []*Tree{tree}}
+	if unbuildable, err := a.unbuildable(ctx, dir); err != nil || unbuildable {
+		return Answer{Outcome: Unbuildable}, err
 	}
+	slots, done, err := a.slotsFor()
+	if err != nil {
+		return Answer{}, err
+	}
+	defer done()
 	// The package's own tests are named from its directory; its importers, from the module's
 	// root, from where this runs.
 	type testRun struct {
@@ -953,6 +948,53 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		}
 	}
 	return Answer{Outcome: Survived, Said: saying()}, nil
+}
+
+// unbuildable is whether the edit a asks about does not build in the package in dir; never where a
+// asks about the file as it is. Answered before any test is: asked of the importers first, each ran
+// with nothing broken before the edit was built into it, and an edit of spin's auth server that no
+// test of its own reaches took 5m24s to say it did not build (49006311862).
+func (a Asked) unbuildable(ctx context.Context, dir string) (bool, error) {
+	if a.Overlay == "" {
+		return false, nil
+	}
+	builds, err := buildsWith(ctx, dir, a.Overlay)
+	return !builds && err == nil, err
+}
+
+// slotsFor is where a's runs of tests take their trees: the run's, else one tree alone - a's, or
+// one of its own in a directory done removes.
+func (a Asked) slotsFor() (slots *Slots, done func(), err error) {
+	if a.slots != nil {
+		return a.slots, func() {}, nil
+	}
+	tree, done := a.Tree, func() {}
+	if tree == nil {
+		work, err := os.MkdirTemp("", "mutate-tree-")
+		if err != nil {
+			return nil, nil, err
+		}
+		tree, done = NewTree(work), func() { _ = os.RemoveAll(work) }
+	}
+	return &Slots{room: fixedRoom(1), free: []*Tree{tree}, all: []*Tree{tree}}, done, nil
+}
+
+// buildsWith is whether the package in dir builds with overlay in place.
+func buildsWith(ctx context.Context, dir, overlay string) (bool, error) {
+	build := exec.CommandContext(ctx, "go", "build", "-overlay", overlay, "-o", os.DevNull, ".")
+	build.Dir = dir
+	work, err := os.MkdirTemp("", "mutate-build-")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.RemoveAll(work) }()
+	workIn(build, work)
+	_, err = compile(ctx, "alone: build the package", build)
+	// A build the cancellation killed failed, and would read as the edit not building.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	return err == nil, nil
 }
 
 // runPackage builds the tests of the package at path, from dir, and runs them in the tree's copy
