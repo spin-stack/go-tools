@@ -410,9 +410,10 @@ func (p pkgRun) built(ctx context.Context, m Mutation, s *Schema, c *Coverage) (
 	})
 }
 
-// first asks n side by side, and answers the first that is not a survivor - a refusal, a stop, or
-// an error - once it has stopped the rest, whose answers then say nothing; Survived where every one
-// is. An edit its own package's tests let through was asked of its importers one after another,
+// first asks n side by side, and answers the first refusal or error once it has stopped the rest,
+// whose answers then say nothing; else the first that stopped at a limit, which a refusal still to
+// come outranks, since another's test refused the edit whatever this one's ran past; Survived where
+// every one is. An edit its own package's tests let through was asked of its importers one after another,
 // each a build and a run, and those of an edit of spin's auth server took 2m32s while the run's
 // other slots stood empty.
 func first(ctx context.Context, n int, ask func(ctx context.Context, i int) (Answer, error)) (Answer, error) {
@@ -435,13 +436,17 @@ func first(ctx context.Context, n int, ask func(ctx context.Context, i int) (Ans
 		cancel()
 		wg.Wait()
 	}()
+	held := Answer{Outcome: Survived}
 	for range n {
 		a := <-answers
-		if a.err != nil || a.answer.Outcome != Survived {
+		if a.err != nil || a.answer.Outcome == Killed {
 			return a.answer, a.err
 		}
+		if held.Outcome == Survived {
+			held = a.answer
+		}
 	}
-	return Answer{Outcome: Survived}, nil
+	return held, nil
 }
 
 func (p pkgRun) askImporter(ctx context.Context, tree *Tree, bin, dir string, id int) (Answer, error) {
