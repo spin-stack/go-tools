@@ -203,18 +203,19 @@ func TestAPackageWithNoTestsIsAskedThroughItsImporters(t *testing.T) {
 	require.Positive(t, half)
 
 	var said strings.Builder
-	baselineRuns := func() int {
+	counted := func(what string) int {
 		for _, cost := range mutate.Costs() {
-			if cost.What == "alone: run an importer's tests, unbroken" {
+			if cost.What == what {
 				return cost.N
 			}
 		}
 		return 0
 	}
-	before := baselineRuns()
+	runs, builds := counted("schema: run an importer's tests, unbroken"), counted("alone: build an importer's tests, unbroken")
 	tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use", "./also"}}, "2m", 2, &said)
 	require.NoError(t, err)
-	assert.Equal(t, 1, baselineRuns()-before, "every edit shares the same importer baseline")
+	assert.Equal(t, 1, counted("schema: run an importer's tests, unbroken")-runs, "every edit shares the same importer baseline")
+	assert.Equal(t, builds, counted("alone: build an importer's tests, unbroken"), "the baseline ran the schema's binary, and built none of its own")
 	assert.Equal(t, double, tally.Killed, "Double's edits refused by the importer: %s", said.String())
 	assert.Len(t, tally.Survived, half, "Half's edits, which no importer's test reaches: %s", said.String())
 	assert.Zero(t, tally.Untested, "a package whose importers have tests was said untested")
