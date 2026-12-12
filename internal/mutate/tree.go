@@ -1,6 +1,7 @@
 package mutate
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -69,29 +70,40 @@ func NewSlots(dir string, n int) *Slots {
 	return &Slots{room: r, dir: dir}
 }
 
-// take is a tree no other process runs in, once there is room for one more.
-func (s *Slots) take(ctx context.Context) (*Tree, error) {
-	if err := s.room.enter(ctx); err != nil {
-		return nil, err
-	}
+// with runs f in a tree no other process runs in, once there is room for one more, and gives the
+// tree back after; ctx's error where it ended first, and f did not run.
+func (s *Slots) with(ctx context.Context, f func(*Tree)) error {
+	return s.room.with(ctx, func() {
+		tree := s.pop()
+		defer s.push(tree)
+		f(tree)
+	})
+}
+
+// ask is what f answers in a tree of its own (with), or ctx's error where it ended first.
+func (s *Slots) ask(ctx context.Context, f func(*Tree) (Answer, error)) (answer Answer, err error) {
+	roomErr := s.with(ctx, func(tree *Tree) { answer, err = f(tree) })
+	return answer, cmp.Or(roomErr, err)
+}
+
+// pop is a tree none holds, made where every one made is held.
+func (s *Slots) pop() *Tree {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if n := len(s.free); n > 0 {
 		t := s.free[n-1]
 		s.free = s.free[:n-1]
-		return t, nil
+		return t
 	}
 	t := NewTree(filepath.Join(s.dir, strconv.Itoa(len(s.all))))
 	s.all = append(s.all, t)
-	return t, nil
+	return t
 }
 
-// give puts back what take gave.
-func (s *Slots) give(t *Tree) {
+func (s *Slots) push(t *Tree) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.free = append(s.free, t)
-	s.mu.Unlock()
-	s.room.leave()
 }
 
 // Wrote is every file the tests left, changed or removed in any of the trees, by its path in the

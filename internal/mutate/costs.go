@@ -1,6 +1,7 @@
 package mutate
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"os/exec"
@@ -72,12 +73,9 @@ var building = machineRoom(1, runtime.NumCPU()/2)
 
 // compile is cmd, a go build or go test -c, run once there is room for another build: combined,
 // counted under what.
-func compile(ctx context.Context, what string, cmd *exec.Cmd) ([]byte, error) {
-	if err := building.enter(ctx); err != nil {
-		return nil, err
-	}
-	defer building.leave()
-	return combined(what, cmd)
+func compile(ctx context.Context, what string, cmd *exec.Cmd) (out []byte, err error) {
+	roomErr := building.with(ctx, func() { out, err = combined(what, cmd) })
+	return out, cmp.Or(roomErr, err)
 }
 
 // output is cmd's Output, counted under what.
