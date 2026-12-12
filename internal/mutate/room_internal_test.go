@@ -242,6 +242,33 @@ func TestTheFirstRefusalAnswersAndStopsTheRest(t *testing.T) {
 	}
 }
 
+// A test that ran past its allowance leaves the edit inconclusive only where no other refused it:
+// one hung by the edit while another's test refused it is a refusal.
+func TestARefusalOutranksAStop(t *testing.T) {
+	answer, err := first(t.Context(), 3, func(_ context.Context, i int) (Answer, error) {
+		switch i {
+		case 0:
+			return Answer{Outcome: TimedOut}, nil
+		case 1:
+			<-time.After(50 * time.Millisecond)
+			return Answer{Outcome: Killed}, nil
+		}
+		return Answer{Outcome: Survived}, nil
+	})
+	if err != nil || answer.Outcome != Killed {
+		t.Fatalf("first = %v, %v; want the refusal", answer.Outcome, err)
+	}
+	answer, err = first(t.Context(), 2, func(_ context.Context, i int) (Answer, error) {
+		if i == 0 {
+			return Answer{Outcome: Survived}, nil
+		}
+		return Answer{Outcome: TimedOut, RanPast: "TestSlow"}, nil
+	})
+	if err != nil || answer.Outcome != TimedOut || answer.RanPast != "TestSlow" {
+		t.Fatalf("first = %+v, %v; want the stop, none refusing", answer, err)
+	}
+}
+
 // An edit's tests go in processes no longer than the longest of them: one that takes a minute is
 // not waited for before the tests that take a second, nor they one after another behind it.
 func TestAnEditsTestsArePackedNoLongerThanTheLongest(t *testing.T) {
