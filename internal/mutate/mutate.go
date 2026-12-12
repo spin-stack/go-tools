@@ -918,29 +918,26 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		lines := strings.Split(strings.TrimSpace(string(listed)), "\n")
 		// The importers side by side (first), each in a tree of its own.
 		answer, err := first(ctx, len(lines), func(ctx context.Context, i int) (Answer, error) {
-			path, pkgDir, _ := strings.Cut(lines[i], " ")
-			tree, err := slots.take(ctx)
-			if err != nil {
-				return Answer{}, err
-			}
-			defer slots.give(tree)
-			unbroken := a.Unbroken
-			if set.baselines != nil {
-				baseline := set.baselines.check(tree, pkgDir)
-				if baseline.err != nil {
-					return Answer{}, baseline.err
+			return slots.ask(ctx, func(tree *Tree) (Answer, error) {
+				path, pkgDir, _ := strings.Cut(lines[i], " ")
+				unbroken := a.Unbroken
+				if set.baselines != nil {
+					baseline := set.baselines.check(tree, pkgDir)
+					if baseline.err != nil {
+						return Answer{}, baseline.err
+					}
+					if !baseline.usable {
+						return Answer{Outcome: Survived}, nil
+					}
+					unbroken = set.baselines.unbroken
 				}
-				if !baseline.usable {
-					return Answer{Outcome: Survived}, nil
-				}
-				unbroken = set.baselines.unbroken
-			}
-			var own strings.Builder
-			answer, err := runPackage(ctx, tree, path, pkgDir, set.dir, set.what, set.only, unbroken.allowance(pkgDir, set.only, ceiling), a.Overlay, &own)
-			mu.Lock()
-			said.WriteString(own.String())
-			mu.Unlock()
-			return answer, err
+				var own strings.Builder
+				answer, err := runPackage(ctx, tree, path, pkgDir, set.dir, set.what, set.only, unbroken.allowance(pkgDir, set.only, ceiling), a.Overlay, &own)
+				mu.Lock()
+				said.WriteString(own.String())
+				mu.Unlock()
+				return answer, err
+			})
 		})
 		if err != nil || answer.Outcome != Survived {
 			answer.Said = saying()
@@ -959,7 +956,7 @@ func (a Asked) unbuildable(ctx context.Context, dir string) (bool, error) {
 		return false, nil
 	}
 	builds, err := buildsWith(ctx, dir, a.Overlay)
-	return !builds && err == nil, err
+	return !builds, err
 }
 
 // slotsFor is where a's runs of tests take their trees: the run's, else one tree alone - a's, or

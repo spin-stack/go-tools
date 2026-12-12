@@ -125,34 +125,57 @@ func TestSlotsAreTheMachinesOrN(t *testing.T) {
 	}
 }
 
-// A tree taken is no other's while held, and is taken again once given back: a tree is a copy of
-// the module, made once.
+// A tree is no other process's while one holds it, and is used again once given back: a tree is
+// a copy of the module, made once.
 func TestATreeIsHeldByOneAndUsedAgain(t *testing.T) {
-	s := NewSlots(t.TempDir(), 2)
-	a, err := s.take(t.Context())
-	if err != nil {
+	s := NewSlots(t.TempDir(), 3)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var first, again, outer, inner *Tree
+	if err := s.with(ctx, func(tree *Tree) { first = tree }); err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.take(t.Context())
-	if err != nil {
+	if err := s.with(ctx, func(tree *Tree) {
+		outer = tree
+		if err := s.with(ctx, func(tree *Tree) { inner = tree }); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if a == b {
+	if err := s.with(ctx, func(tree *Tree) { again = tree }); err != nil {
+		t.Fatal(err)
+	}
+	if outer == inner {
 		t.Fatal("two processes were given one tree")
 	}
-	s.give(a)
-	c, err := s.take(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c != a {
+	if outer != first || again != outer {
 		t.Fatal("a tree given back was not used again")
 	}
-	a.wrote["x"], b.wrote["y"] = true, true
-	s.give(b)
-	s.give(c)
+	outer.wrote["x"], inner.wrote["y"] = true, true
 	if got := s.Wrote(); !slices.Equal(got, []string{"x", "y"}) {
 		t.Fatalf("Wrote = %v, want what every tree had written", got)
+	}
+}
+
+// A place taken by with is given back once f is done, and none is taken where ctx ended first.
+func TestARoomsPlaceIsGivenBackAfterWith(t *testing.T) {
+	r := fixedRoom(1)
+	ctx, cancel := context.WithTimeout(t.Context(), now)
+	defer cancel()
+	ran := 0
+	for range 2 {
+		if err := r.with(ctx, func() { ran++ }); err != nil {
+			t.Fatalf("a room of one, given back, let nobody in: %v", err)
+		}
+	}
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if err := r.with(ended, func() { ran++ }); err == nil {
+		t.Fatal("with ran for a context that had ended")
+	}
+	if ran != 2 {
+		t.Fatalf("f ran %d times, want 2", ran)
 	}
 }
 
@@ -175,6 +198,7 @@ func TestAMachineHasRoomWhileItsCoresAndMemoryDo(t *testing.T) {
 		{"room for one more at its bound", stat("1"), 3, 2, true},
 		{"memory for exactly one more", stat("1"), 2, 2, false},
 		{"no memory bound", stat("1"), 0, 0, true},
+		{"a bound of a byte, and none free", stat("1"), 0, 1, false},
 	} {
 		if got := spareIn(c.stat, 8, free(c.free), c.limit); got != c.want {
 			t.Errorf("%s: spare = %v, want %v", c.what, got, c.want)
@@ -225,10 +249,10 @@ func TestAnEditsTestsArePackedNoLongerThanTheLongest(t *testing.T) {
 	u := NewUnbroken()
 	u.recordTests(dir, map[string]time.Duration{
 		"TestMinute": time.Minute, "TestHalf": 30 * time.Second, "TestThird": 20 * time.Second,
-		"TestTen": 10 * time.Second, "TestSecond": time.Second,
+		"TestTen": 10 * time.Second, "TestSecond": time.Second, "TestInstant": 0,
 	})
-	got := u.packed(dir, []string{"TestSecond", "TestTen", "TestThird", "TestHalf", "TestMinute", "TestNew"})
-	want := [][]string{{"TestMinute"}, {"TestHalf", "TestThird", "TestTen"}, {"TestSecond"}, {"TestNew"}}
+	got := u.packed(dir, []string{"TestSecond", "TestTen", "TestThird", "TestHalf", "TestMinute", "TestInstant", "TestNew"})
+	want := [][]string{{"TestMinute", "TestInstant"}, {"TestHalf", "TestThird", "TestTen"}, {"TestSecond"}, {"TestNew"}}
 	if !slices.EqualFunc(got, want, slices.Equal) {
 		t.Fatalf("packed = %v, want %v", got, want)
 	}

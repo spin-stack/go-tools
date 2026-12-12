@@ -310,12 +310,12 @@ type pkgRun struct {
 // run builds the package's schema and puts each mutation in it to the binary, and each it could
 // not build to the tests alone, all side by side within the slots.
 func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
-	var s *Schema
-	err := building.enter(ctx)
-	if err == nil {
-		s, err = Schemata(ctx, p.dir, ms, filepath.Join(p.work, "schema"))
-		building.leave()
-	}
+	var (
+		s         *Schema
+		schemaErr error
+	)
+	roomErr := building.with(ctx, func() { s, schemaErr = Schemata(ctx, p.dir, ms, filepath.Join(p.work, "schema")) })
+	err := cmp.Or(roomErr, schemaErr)
 	if ctx.Err() != nil {
 		for _, m := range ms {
 			p.results <- result{m: m, err: ctx.Err()}
@@ -391,12 +391,9 @@ func (p pkgRun) built(ctx context.Context, m Mutation, s *Schema, c *Coverage) (
 			groups = p.unbroken.packed(p.dir, reaching)
 		}
 		answer, err := first(ctx, len(groups), func(ctx context.Context, i int) (Answer, error) {
-			tree, err := p.slots.take(ctx)
-			if err != nil {
-				return Answer{}, err
-			}
-			defer p.slots.give(tree)
-			return Ask(ctx, tree, s.Binary, p.dir, m.ID, p.unbroken.allowance(p.dir, groups[i], p.ceiling), groups[i])
+			return p.slots.ask(ctx, func(tree *Tree) (Answer, error) {
+				return Ask(ctx, tree, s.Binary, p.dir, m.ID, p.unbroken.allowance(p.dir, groups[i], p.ceiling), groups[i])
+			})
 		})
 		if err != nil || answer.Outcome != Survived {
 			return answer, err
@@ -407,12 +404,9 @@ func (p pkgRun) built(ctx context.Context, m Mutation, s *Schema, c *Coverage) (
 		if bin == "" {
 			return Answer{Outcome: Survived}, nil
 		}
-		tree, err := p.slots.take(ctx)
-		if err != nil {
-			return Answer{}, err
-		}
-		defer p.slots.give(tree)
-		return p.askImporter(ctx, tree, bin, dir, m.ID)
+		return p.slots.ask(ctx, func(tree *Tree) (Answer, error) {
+			return p.askImporter(ctx, tree, bin, dir, m.ID)
+		})
 	})
 }
 

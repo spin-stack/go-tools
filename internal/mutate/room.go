@@ -44,6 +44,10 @@ func machineRoom(floor, ceiling int) *room {
 // enter waits until there is room for one more, or ctx is done.
 func (r *room) enter(ctx context.Context) error {
 	for {
+		// Nothing starts for a run that has ended, though there is room for it.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		r.mu.Lock()
 		if r.admit() {
 			r.in++
@@ -51,8 +55,9 @@ func (r *room) enter(ctx context.Context) error {
 			return nil
 		}
 		freed := r.freed
-		// The machine changes with no one leaving: ask it again.
-		askAgain := r.in < r.ceiling && r.spare != nil
+		// Below the ceiling, the machine changes with no one leaving: ask it again. A fixed room
+		// waits only at its ceiling.
+		askAgain := r.in < r.ceiling
 		r.mu.Unlock()
 		var tick <-chan time.Time
 		if askAgain {
@@ -72,11 +77,23 @@ func (r *room) admit() bool {
 	switch {
 	case r.in < r.floor:
 		return true
-	case r.in >= r.ceiling || r.spare == nil || time.Since(r.last) < r.pace || !r.spare():
+	case r.in >= r.ceiling || time.Since(r.last) < r.pace || !r.spare():
 		return false
 	}
 	r.last = time.Now()
 	return true
+}
+
+// with runs f once there is room for it, and leaves after; ctx's error where it ended first, and f
+// did not run. Entering and leaving in one place, so that nothing between them can keep a place
+// for ever and hold every waiter behind it.
+func (r *room) with(ctx context.Context, f func()) error {
+	if err := r.enter(ctx); err != nil {
+		return err
+	}
+	defer r.leave()
+	f()
+	return nil
 }
 
 // leave gives back what enter took.

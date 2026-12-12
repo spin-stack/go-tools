@@ -114,83 +114,81 @@ func Cover(ctx context.Context, dir, timeout string, slots *Slots) (*Coverage, e
 	var wg sync.WaitGroup
 	var treeErr, limitErr error
 	for i, test := range tests {
-		tree, err := slots.take(ctx)
-		if err != nil {
-			break // the cancellation, which is said once every test taken is done
-		}
+		// ctx's end, the one error, is said once every test is done.
 		wg.Go(func() {
-			defer slots.give(tree)
-			profile := filepath.Join(work, strconv.Itoa(i)+".cov")
-			// A test that runs the package in a child, re-executing its own binary, has the
-			// child write its counters here: the profile is the test process's alone.
-			children := filepath.Join(work, strconv.Itoa(i)+".children")
-			// One that failed is said by addChildren, which cannot read it then.
-			_ = os.Mkdir(children, 0o750)
-			run := exec.CommandContext(ctx, bin, "-test.run", "^"+test+"$", "-test.count=1", //nolint:gosec // the binary this built
-				"-test.timeout", timeout, "-test.coverprofile", profile)
-			run.Env = testEnv("GOCOVERDIR=" + children)
-			// A failure here is the package's own tests' to report, not this gate's; what this
-			// gate does with it is ask the test about no edit, since it fails whatever the edit -
-			// and say so, since an edit only it reaches then reads as one nothing holds.
-			var (
-				said     []byte
-				resource resourceError
-				runErr   error
-				took     time.Duration
-			)
-			if err := tree.in(ctx, dir, func(at, tmp string) {
-				run.Dir, run.Env = at, append(run.Env, "TMPDIR="+tmp)
-				started := time.Now()
-				said, resource, runErr = bounded("cover: run one test", run, nil)
-				took = time.Since(started)
-			}); err != nil {
-				mu.Lock()
-				treeErr = cmp.Or(treeErr, err)
-				mu.Unlock()
-				return
-			}
-			// Killed by the cancellation, a test reads as one that fails with nothing broken.
-			if ctx.Err() != nil {
-				return
-			}
-			if resource != "" {
-				mu.Lock()
-				limitErr = cmp.Or(limitErr, fmt.Errorf("%s: %s: %w", dir, test, resource))
-				mu.Unlock()
-				return
-			}
-			failed := runErr != nil
-			if failed {
-				// mutate-exempt: how much of the failure is shown, not whether it is.
-				shown := tail(said, 20)
-				fmt.Fprintf(os.Stderr, "  (%s: %s fails with nothing broken, and is asked about no edit: %v)\n%s\n",
-					dir, test, runErr, shown)
-			}
-			// Whether or not its profile can be read: a run of every test runs this one too.
-			mu.Lock()
-			c.took[test] = took
-			mu.Unlock()
-			prefix := strings.TrimSpace(string(importPath)) + "/"
-			spans, blocks, err := readProfile(profile, prefix)
-			if err != nil {
-				return
-			}
-			if err := addChildren(ctx, spans, children, filepath.Join(work, strconv.Itoa(i)+".children.cov"), prefix); err != nil { // mutate-exempt: whether the note is said, on stderr; what is counted is the same
-				fmt.Fprintf(os.Stderr, "  (%s: what %s's children ran is not counted: %v)\n", dir, test, err)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if failed {
-				c.failing[test] = true
-			}
-			// Every profile of one binary counts the same blocks.
-			maps.Copy(c.blocks, blocks)
-			for file, s := range spans {
-				if c.reached[file] == nil {
-					c.reached[file] = map[string][]span{}
+			_ = slots.with(ctx, func(tree *Tree) {
+				profile := filepath.Join(work, strconv.Itoa(i)+".cov")
+				// A test that runs the package in a child, re-executing its own binary, has the
+				// child write its counters here: the profile is the test process's alone.
+				children := filepath.Join(work, strconv.Itoa(i)+".children")
+				// One that failed is said by addChildren, which cannot read it then.
+				_ = os.Mkdir(children, 0o750)
+				run := exec.CommandContext(ctx, bin, "-test.run", "^"+test+"$", "-test.count=1", //nolint:gosec // the binary this built
+					"-test.timeout", timeout, "-test.coverprofile", profile)
+				run.Env = testEnv("GOCOVERDIR=" + children)
+				// A failure here is the package's own tests' to report, not this gate's; what this
+				// gate does with it is ask the test about no edit, since it fails whatever the edit -
+				// and say so, since an edit only it reaches then reads as one nothing holds.
+				var (
+					said     []byte
+					resource resourceError
+					runErr   error
+					took     time.Duration
+				)
+				if err := tree.in(ctx, dir, func(at, tmp string) {
+					run.Dir, run.Env = at, append(run.Env, "TMPDIR="+tmp)
+					started := time.Now()
+					said, resource, runErr = bounded("cover: run one test", run, nil)
+					took = time.Since(started)
+				}); err != nil {
+					mu.Lock()
+					treeErr = cmp.Or(treeErr, err)
+					mu.Unlock()
+					return
 				}
-				c.reached[file][test] = s
-			}
+				// Killed by the cancellation, a test reads as one that fails with nothing broken.
+				if ctx.Err() != nil {
+					return
+				}
+				if resource != "" {
+					mu.Lock()
+					limitErr = cmp.Or(limitErr, fmt.Errorf("%s: %s: %w", dir, test, resource))
+					mu.Unlock()
+					return
+				}
+				failed := runErr != nil
+				if failed {
+					// mutate-exempt: how much of the failure is shown, not whether it is.
+					shown := tail(said, 20)
+					fmt.Fprintf(os.Stderr, "  (%s: %s fails with nothing broken, and is asked about no edit: %v)\n%s\n",
+						dir, test, runErr, shown)
+				}
+				// Whether or not its profile can be read: a run of every test runs this one too.
+				mu.Lock()
+				c.took[test] = took
+				mu.Unlock()
+				prefix := strings.TrimSpace(string(importPath)) + "/"
+				spans, blocks, err := readProfile(profile, prefix)
+				if err != nil {
+					return
+				}
+				if err := addChildren(ctx, spans, children, filepath.Join(work, strconv.Itoa(i)+".children.cov"), prefix); err != nil { // mutate-exempt: whether the note is said, on stderr; what is counted is the same
+					fmt.Fprintf(os.Stderr, "  (%s: what %s's children ran is not counted: %v)\n", dir, test, err)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if failed {
+					c.failing[test] = true
+				}
+				// Every profile of one binary counts the same blocks.
+				maps.Copy(c.blocks, blocks)
+				for file, s := range spans {
+					if c.reached[file] == nil {
+						c.reached[file] = map[string][]span{}
+					}
+					c.reached[file][test] = s
+				}
+			})
 		})
 	}
 	wg.Wait()
