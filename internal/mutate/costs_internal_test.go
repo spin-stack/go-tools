@@ -11,7 +11,7 @@ import (
 func TestAGoCommandWorksUnderTheRunsDirectory(t *testing.T) {
 	dir := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), "go", "env", "GOTMPDIR")
-	workIn(cmd, dir)
+	workIn(cmd, t.TempDir(), dir)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)

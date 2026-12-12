@@ -261,8 +261,7 @@ func Schemata(ctx context.Context, dir string, ms []Mutation, work string) (*Sch
 			bin = filepath.Join(work, "pkg.test")
 			build = exec.CommandContext(ctx, "go", "test", "-c", "-vet=off", "-gcflags=-e", "-overlay", overlay, "-o", bin, ".")
 		}
-		build.Dir = dir
-		workIn(build, work)
+		workIn(build, dir, work)
 		out, err := combined("schema: build the package's tests", build)
 		if err == nil {
 			s.Overlay, s.Binary = overlay, bin
@@ -391,8 +390,7 @@ func ImporterBinary(ctx context.Context, importer, overlay, out string) (string,
 		return "", "", err
 	}
 	build := exec.CommandContext(ctx, "go", "test", "-c", "-vet=off", "-overlay", overlay, "-o", out, importer)
-	build.Dir = root
-	workIn(build, filepath.Dir(out))
+	workIn(build, root, filepath.Dir(out))
 	if said, err := compile(ctx, "schema: build an importer's tests", build); err != nil {
 		return "", "", fmt.Errorf("mutate: building %s's tests with the schema: %w: %s", importer, err, said)
 	}
