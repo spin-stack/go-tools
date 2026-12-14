@@ -19,6 +19,7 @@ export const sidebar = [
 			{ label: 'vulngate', slug: 'vulngate' },
 			{ label: 'taskgate', slug: 'taskgate' },
 			{ label: 'testidentity', slug: 'testidentity' },
+			{ label: 'growth', slug: 'growth' },
 			{ label: 'deadgate', slug: 'deadgate' },
 			{ label: 'linkweight', slug: 'linkweight' },
 			{ label: 'proven', slug: 'proven' },
