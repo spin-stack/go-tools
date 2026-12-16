@@ -279,6 +279,10 @@ func TestExemptsFailsOnAReasonATestRefutes(t *testing.T) {
 	status, out, errOut = mutateIn(t, repo, "-exempts", "-shard", "1/2")
 	assert.Equal(t, 1, status, "%s%s", out, errOut)
 	assert.Contains(t, out, "mutate: shard 1/2 holds 2 of the 2 edits\n")
+
+	status, out, errOut = mutateIn(t, repo, "-exempts", "-shard", "1/1")
+	assert.Equal(t, 1, status, "%s%s", out, errOut)
+	assert.Contains(t, out, "mutate: shard 1/1 holds 2 of the 2 edits\n", "one share is every edit, and still says so")
 	assert.Contains(t, out, "mutate: 2 mutation(s) planned across 1 file(s); running 2\n")
 	assert.NotContains(t, out, "(More)", "only the edits under the reason")
 	assert.True(t, strings.HasSuffix(out, "a test refused every one. Remove it:\n  less.go:4: < becomes >=\n"), "%s", out)
@@ -306,6 +310,17 @@ func TestExemptsFailsOnAReasonATestRefutes(t *testing.T) {
 	assert.Equal(t, 2, status, "a file that cannot be read is no answer: %s", out)
 	assert.Empty(t, out)
 	assert.Contains(t, errOut, "broken.go")
+}
+
+// A -shard that is not i/n with 1 <= i <= n is refused before anything is listed or asked.
+func TestAShardThatIsNotIOfNIsRefused(t *testing.T) {
+	for _, s := range []string{"0/2", "3/2", "1/2/3", "x", "2"} {
+		t.Run(s, func(t *testing.T) {
+			status, out, errOut := mutateIn(t, t.TempDir(), "-shard", s)
+			assert.Equal(t, 2, status, "%s%s", out, errOut)
+			assert.Equal(t, "mutate: -shard \""+s+"\" is not i/n with 1 <= i <= n\n", errOut)
+		})
+	}
 }
 
 // example is a repository of testdata/example's base and change, one commit each, and put, which

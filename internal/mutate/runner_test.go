@@ -24,7 +24,8 @@ import (
 // hold every edit once.
 func TestShardsKeepAPackageWholeAndComeOutAboutEven(t *testing.T) {
 	var all []mutate.Mutation
-	for pkg, n := range map[string]int{"a": 5, "b": 3, "c": 2, "d": 2} {
+	// Not in the order of their names, so the order dealt is the counts'.
+	for pkg, n := range map[string]int{"a": 2, "b": 5, "c": 3, "d": 2} {
 		for i := range n {
 			all = append(all, mutate.Mutation{File: pkg + "/x.go", Line: i + 1})
 		}
@@ -36,8 +37,8 @@ func TestShardsKeepAPackageWholeAndComeOutAboutEven(t *testing.T) {
 		}
 		return out
 	}
-	assert.Equal(t, map[string]int{"a": 5, "d": 2}, packages(mutate.Shard(all, 1, 2)))
-	assert.Equal(t, map[string]int{"b": 3, "c": 2}, packages(mutate.Shard(all, 2, 2)))
+	assert.Equal(t, map[string]int{"b": 5, "d": 2}, packages(mutate.Shard(all, 1, 2)))
+	assert.Equal(t, map[string]int{"c": 3, "a": 2}, packages(mutate.Shard(all, 2, 2)))
 	assert.Len(t, mutate.Shard(all, 1, 1), 12)
 	assert.Equal(t, map[string]int{"d": 2}, packages(mutate.Shard(all, 4, 4)), "four shares of four packages: one each, the smallest last")
 }
