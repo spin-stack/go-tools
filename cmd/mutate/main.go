@@ -49,8 +49,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	exemptOnly := fs.Bool("exempts", false, "put every edit a mutate-exempt reason in the tree covers to the tests, in place of the diff's, and fail on one a test refuses")
 	// Off unless named: a run from scratch is the one that can be trusted with a file a test
 	// reads from outside its package (mutate.Cache says why).
+	shardOf := fs.String("shard", "", "i/n: ask only the i-th of n shares of the edits, each share whole packages of about the same count of edits; empty for all")
 	cacheDir := fs.String("cache", "", "a directory keeping the edits refused, except those stopped for their time, so a run over the same code asks only about the rest; empty for none")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	shard, shards, err := parseShard(*shardOf)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 
@@ -68,6 +74,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	planned, files, err := asked(ctx, *base, *exemptOnly, stdout)
 	if err != nil {
 		return failed(err)
+	}
+	if shards > 0 {
+		of := len(planned)
+		planned = mutate.Shard(planned, shard, shards)
+		_, _ = fmt.Fprintf(stdout, "mutate: shard %d/%d holds %d of the %d edits\n", shard, shards, len(planned), of)
 	}
 	if len(planned) == 0 {
 		return 0
@@ -336,4 +347,16 @@ func asked(ctx context.Context, base string, exemptOnly bool, stdout io.Writer) 
 		_, _ = fmt.Fprintf(stdout, "mutate: nothing in the %d changed file(s) can be broken in a way that means anything.\n", len(files))
 	}
 	return planned, files, nil
+}
+
+// parseShard reads -shard's i/n, and answers 0, 0 for none.
+func parseShard(s string) (int, int, error) {
+	if s == "" {
+		return 0, 0, nil
+	}
+	var i, n int
+	if _, err := fmt.Sscanf(s+"\n", "%d/%d\n", &i, &n); err != nil || i < 1 || i > n {
+		return 0, 0, fmt.Errorf("mutate: -shard %q is not i/n with 1 <= i <= n", s)
+	}
+	return i, n, nil
 }

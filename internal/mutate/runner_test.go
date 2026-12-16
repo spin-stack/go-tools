@@ -20,6 +20,28 @@ import (
 
 // A cap is spread over the changed functions, one edit of each a round, so it covers as many of
 // them as it can rather than the first one exhaustively; under the cap, every edit is taken.
+// Shards keep a package whole, deal the largest first to the smallest share, and between them
+// hold every edit once.
+func TestShardsKeepAPackageWholeAndComeOutAboutEven(t *testing.T) {
+	var all []mutate.Mutation
+	for pkg, n := range map[string]int{"a": 5, "b": 3, "c": 2, "d": 2} {
+		for i := range n {
+			all = append(all, mutate.Mutation{File: pkg + "/x.go", Line: i + 1})
+		}
+	}
+	packages := func(ms []mutate.Mutation) map[string]int {
+		out := map[string]int{}
+		for _, m := range ms {
+			out[filepath.Dir(m.File)]++
+		}
+		return out
+	}
+	assert.Equal(t, map[string]int{"a": 5, "d": 2}, packages(mutate.Shard(all, 1, 2)))
+	assert.Equal(t, map[string]int{"b": 3, "c": 2}, packages(mutate.Shard(all, 2, 2)))
+	assert.Len(t, mutate.Shard(all, 1, 1), 12)
+	assert.Equal(t, map[string]int{"d": 2}, packages(mutate.Shard(all, 4, 4)), "four shares of four packages: one each, the smallest last")
+}
+
 func TestACapIsSpreadOverTheChangedFunctions(t *testing.T) {
 	m := func(file, fn, what string) mutate.Mutation { return mutate.Mutation{File: file, Func: fn, What: what} }
 	all := []mutate.Mutation{
