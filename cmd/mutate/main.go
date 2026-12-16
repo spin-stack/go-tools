@@ -349,12 +349,11 @@ func asked(ctx context.Context, base string, exemptOnly bool, stdout io.Writer) 
 	return planned, files, nil
 }
 
-// parseShard reads -shard's i/n, and answers 0, 0 for none.
-func parseShard(s string) (int, int, error) {
+// parseShard reads -shard's i/n, and answers n = 0 for none.
+func parseShard(s string) (i, n int, err error) {
 	if s == "" {
-		return 0, 0, nil
+		return
 	}
-	var i, n int
 	if _, err := fmt.Sscanf(s+"\n", "%d/%d\n", &i, &n); err != nil || i < 1 || i > n {
 		return 0, 0, fmt.Errorf("mutate: -shard %q is not i/n with 1 <= i <= n", s)
 	}
