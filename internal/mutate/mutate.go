@@ -170,8 +170,24 @@ var swaps = map[token.Token]token.Token{
 
 // Plan is every mutation of the functions in one file that the changed lines reach.
 func Plan(path string, changed map[int]bool) ([]Mutation, error) {
-	return plan(path, changed, true)
+	return plan(path, changed, withoutExempt)
 }
+
+// Exempted is every edit of path that a mutate-exempt reason leaves out of Plan: the ones the
+// reason says no test can tell from the code as written. A test that refuses one says the reason
+// is wrong, or outlived what it was written for.
+func Exempted(path string) ([]Mutation, error) {
+	return plan(path, nil, onlyExempt)
+}
+
+// exempts is which edits plan makes, by whether a mutate-exempt reason covers them.
+type exempts int
+
+const (
+	withoutExempt exempts = iota
+	everyEdit
+	onlyExempt
+)
 
 // StaleExempts is the first line of every mutate-exempt reason in path that covers no edit this
 // tool would make there: one over a line it never breaks, or in a function a lane holds, or left
@@ -187,7 +203,7 @@ func StaleExempts(path string) ([]int, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	edits, err := plan(path, nil, false)
+	edits, err := plan(path, nil, everyEdit)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +240,7 @@ func isExempt(group *ast.CommentGroup) bool {
 	return false
 }
 
-func plan(path string, changed map[int]bool, honourExempt bool) ([]Mutation, error) {
+func plan(path string, changed map[int]bool, which exempts) ([]Mutation, error) {
 	source, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -240,7 +256,7 @@ func plan(path string, changed map[int]bool, honourExempt bool) ([]Mutation, err
 		return nil, nil
 	}
 	exempt := map[int]bool{}
-	if honourExempt {
+	if which != everyEdit {
 		exempt = exemptLines(fset, file)
 	}
 	line := func(n ast.Node) int { return fset.Position(n.Pos()).Line }
@@ -248,7 +264,7 @@ func plan(path string, changed map[int]bool, honourExempt bool) ([]Mutation, err
 	var out []Mutation
 	add := func(name string, m edit, reach []place) {
 		at := line(m.node)
-		if exempt[at] || exempt[at-1] {
+		if (exempt[at] || exempt[at-1]) != (which == onlyExempt) {
 			return
 		}
 		out = append(out, Mutation{

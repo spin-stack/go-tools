@@ -46,6 +46,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// a loop append for ever has the machine long before it runs out.
 	mem := fs.Float64("mem", 0, "how many GiB one test process and what it starts may hold, 0 for its share of the memory free when the run starts, negative for no bound (Linux)") // mutate-exempt: how much a test may hold, not what it says
 	staleOnly := fs.Bool("stale-exempts", false, "report every mutate-exempt reason in the tree that covers no edit this tool makes, and fail on one")
+	exemptOnly := fs.Bool("exempts", false, "put every edit a mutate-exempt reason in the tree covers to the tests, in place of the diff's, and fail on one a test refuses")
 	// Off unless named: a run from scratch is the one that can be trusted with a file a test
 	// reads from outside its package (mutate.Cache says why).
 	cacheDir := fs.String("cache", "", "a directory keeping the edits refused, except those stopped for their time, so a run over the same code asks only about the rest; empty for none")
@@ -64,21 +65,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	changed, err := mutate.Changed(ctx, *base)
-	if err != nil {
-		return failed(err)
-	}
-	if len(changed) == 0 {
-		_, _ = fmt.Fprintf(stdout, "mutate: this change touches no Go file outside its tests; nothing to break.\n")
-		return 0
-	}
-
-	planned, files, err := plan(changed)
+	planned, files, err := asked(ctx, *base, *exemptOnly, stdout)
 	if err != nil {
 		return failed(err)
 	}
 	if len(planned) == 0 {
-		_, _ = fmt.Fprintf(stdout, "mutate: nothing in the %d changed file(s) can be broken in a way that means anything.\n", len(files))
 		return 0
 	}
 
@@ -128,6 +119,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		sort.Strings(packages)
 		_, _ = fmt.Fprintf(stdout, "  no tests in: %s\n", strings.Join(packages, ", "))
+	}
+	if *exemptOnly {
+		return reportExempted(stdout, append(t.Refused, known...))
 	}
 	if len(survived) == 0 {
 		_, _ = fmt.Fprintln(stdout, "OK: every change this broke, a test refused.")
@@ -225,12 +219,11 @@ func plan(changed map[string]map[int]bool) ([]mutate.Mutation, []string, error) 
 // reportStale lists every reason over nothing this tool breaks, in the tracked Go that is not a
 // test, and answers the exit status: 0 when there is none.
 func reportStale(ctx context.Context, stdout, stderr io.Writer) int {
-	out, err := exec.CommandContext(ctx, "git", "ls-files", "*.go", ":!:*_test.go").Output()
+	files, err := tracked(ctx)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "mutate: listing the tree: %v\n", err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
-	files := strings.Fields(string(out))
 	stale := 0
 	for _, file := range files {
 		lines, err := mutate.StaleExempts(file)
@@ -250,4 +243,81 @@ func reportStale(ctx context.Context, stdout, stderr io.Writer) int {
 	}
 	_, _ = fmt.Fprintf(stdout, "OK: every mutate-exempt reason in %d file(s) covers an edit this tool makes.\n", len(files))
 	return 0
+}
+
+// tracked is the Go in git that is not a test: what the reasons of the tree are written in.
+func tracked(ctx context.Context) ([]string, error) {
+	out, err := exec.CommandContext(ctx, "git", "ls-files", "*.go", ":!:*_test.go").Output()
+	if err != nil {
+		return nil, fmt.Errorf("mutate: listing the tree: %w", err)
+	}
+	return strings.Fields(string(out)), nil
+}
+
+// exempted is every edit a mutate-exempt reason in files covers.
+func exempted(files []string) ([]mutate.Mutation, error) {
+	var planned []mutate.Mutation
+	for _, file := range files {
+		of, err := mutate.Exempted(file)
+		if err != nil {
+			return nil, err
+		}
+		planned = append(planned, of...)
+	}
+	return planned, nil
+}
+
+// reportExempted names each edit a test refused under a reason saying no test could, and answers
+// the exit status: 0 when there is none. An edit that survived is the reason holding.
+func reportExempted(stdout io.Writer, refused []mutate.Mutation) int {
+	if len(refused) == 0 {
+		_, _ = fmt.Fprintln(stdout, "OK: no test refuses an edit a mutate-exempt reason covers.")
+		return 0
+	}
+	lines := make([]string, 0, len(refused))
+	for _, m := range refused {
+		lines = append(lines, m.String())
+	}
+	sort.Strings(lines)
+	_, _ = fmt.Fprintln(stdout, "\nEach edit below sits under a mutate-exempt reason saying no test can tell it from the code, and a test refused it. Remove the reason, or correct it where it covers another edit too:")
+	for _, l := range lines {
+		_, _ = fmt.Fprintf(stdout, "  %s\n", l)
+	}
+	return 1
+}
+
+// asked is what a run puts to the tests, and the files it read: with exemptOnly the edits the
+// tree's mutate-exempt reasons cover, otherwise those of the change against base. With none, it
+// has said why.
+func asked(ctx context.Context, base string, exemptOnly bool, stdout io.Writer) ([]mutate.Mutation, []string, error) {
+	if exemptOnly {
+		files, err := tracked(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		planned, err := exempted(files)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(planned) == 0 {
+			_, _ = fmt.Fprintf(stdout, "mutate: no mutate-exempt reason in the %d file(s) covers an edit; nothing to ask.\n", len(files))
+		}
+		return planned, files, nil
+	}
+	changed, err := mutate.Changed(ctx, base)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(changed) == 0 {
+		_, _ = fmt.Fprintf(stdout, "mutate: this change touches no Go file outside its tests; nothing to break.\n")
+		return nil, nil, nil
+	}
+	planned, files, err := plan(changed)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(planned) == 0 {
+		_, _ = fmt.Fprintf(stdout, "mutate: nothing in the %d changed file(s) can be broken in a way that means anything.\n", len(files))
+	}
+	return planned, files, nil
 }
