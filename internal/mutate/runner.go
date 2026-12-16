@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -571,6 +572,34 @@ func (cs *coverages) of(ctx context.Context, dir string) (*Coverage, error) {
 		}
 	})
 	return c.c, c.err
+}
+
+// Shard is the i-th of n shares of all, from 1, for n machines to ask about one each: every
+// package's edits in one share, since a package's are built into one binary and asked of one
+// baseline, and the packages dealt largest first to the share with the fewest edits so far, so
+// the shares come out about the same size. The same all gives the same shares on every machine.
+func Shard(all []Mutation, i, n int) []Mutation {
+	count := map[string]int{}
+	for _, m := range all {
+		count[filepath.Dir(m.File)]++
+	}
+	packages := slices.SortedFunc(maps.Keys(count), func(a, b string) int {
+		return cmp.Or(count[b]-count[a], strings.Compare(a, b))
+	})
+	load := make([]int, n)
+	share := map[string]int{}
+	for _, p := range packages {
+		least := slices.Index(load, slices.Min(load))
+		share[p] = least
+		load[least] += count[p]
+	}
+	var out []Mutation
+	for _, m := range all {
+		if share[filepath.Dir(m.File)] == i-1 {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // Spread takes mutations in rounds, one per function each time round, so a cap covers as many
