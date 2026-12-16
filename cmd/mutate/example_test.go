@@ -217,6 +217,7 @@ func TestARunThatCannotAskAnswersTwo(t *testing.T) {
 	for _, args := range [][]string{
 		{"-base", "HEAD"},
 		{"-stale-exempts"},
+		{"-exempts"},
 		{"-no-such-flag"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -252,6 +253,42 @@ func TestStaleExemptsFailsOnAReasonThatAnswersNoEdit(t *testing.T) {
 	write("broken.go", "package exempt\n\nfunc {\n")
 	status, out, errOut := mutateIn(t, repo, "-stale-exempts")
 	assert.Equal(t, 2, status, "a file that cannot be read is no answer: %s", out)
+	assert.Contains(t, errOut, "broken.go")
+}
+
+// -exempts asks the tests about the edits mutate-exempt reasons cover, and fails on one a test
+// refuses: the reason says no test can tell, and one does.
+func TestExemptsFailsOnAReasonATestRefutes(t *testing.T) {
+	repo := t.TempDir()
+	gittest.Run(t, repo, "init", "-q")
+	write := func(name, source string) {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, name), []byte(source), 0o600))
+		gittest.Run(t, repo, "add", name)
+	}
+	write("go.mod", "module example.com/exempt\n\ngo 1.24\n")
+	write("less.go", "package exempt\n\nfunc Less(a, b int) bool {\n\treturn a < b // mutate-exempt: held\n}\n\nfunc More(a, b int) bool {\n\treturn a > b\n}\n")
+	write("less_test.go", "package exempt\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) || Less(2, 2) || !More(2, 1) || More(2, 2) {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n")
+
+	status, out, errOut := mutateIn(t, repo, "-exempts")
+	assert.Equal(t, 1, status, "%s%s", out, errOut)
+	assert.Contains(t, out, "mutate: 2 mutation(s) planned across 1 file(s); running 2\n")
+	assert.NotContains(t, out, "(More)", "only the edits under the reason")
+	assert.True(t, strings.HasSuffix(out, "Remove the reason, or correct it where it covers another edit too:\n  less.go:4 (Less): < becomes >=\n"), "%s", out)
+
+	write("less_test.go", "package exempt\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !More(2, 1) || More(2, 2) {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n")
+	status, out, errOut = mutateIn(t, repo, "-exempts")
+	assert.Equal(t, 0, status, "%s%s", out, errOut)
+	assert.True(t, strings.HasSuffix(out, "OK: no test refuses an edit a mutate-exempt reason covers.\n"), "%s", out)
+
+	write("less.go", "package exempt\n\nfunc Less(a, b int) bool {\n\treturn a < b\n}\n\nfunc More(a, b int) bool {\n\treturn a > b\n}\n")
+	status, out, _ = mutateIn(t, repo, "-exempts")
+	assert.Equal(t, 0, status, "%s", out)
+	assert.Equal(t, "mutate: no mutate-exempt reason in the 1 file(s) covers an edit; nothing to ask.\n", out)
+
+	write("broken.go", "package exempt\n\nfunc {\n")
+	status, out, errOut = mutateIn(t, repo, "-exempts")
+	assert.Equal(t, 2, status, "a file that cannot be read is no answer: %s", out)
+	assert.Empty(t, out)
 	assert.Contains(t, errOut, "broken.go")
 }
 

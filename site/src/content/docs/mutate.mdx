@@ -83,6 +83,12 @@ over a line `mutate` would not edit anyway, and fails if it finds one, so reason
 after the code under them changed. It needs no diff and runs in seconds, so it belongs in
 `task lint`.
 
+A reason can also be wrong the other way: it says no test can tell the edit from the code, and
+a test does. `mutate -exempts` puts every edit a reason in the tree covers to the tests, in place
+of the diff's, and fails on each one a test refuses, naming it: that reason can go. An edit that
+survives is the reason holding. It runs the tests, so it is a run of its own rather than a lint;
+give it a `-max` at least as large as the edits it plans.
+
 ## What it edits
 
 Only functions with a line the diff added or changed, and in them:
@@ -183,6 +189,7 @@ cache that keeps a pull request's refused edits for its next run.
 | `-mem` | its share of free memory | GiB a build or test job and its child processes may hold. A negative value disables the per-job memory limit on Linux. |
 | `-cache` | none | a directory to keep refused edits in between runs |
 | `-stale-exempts` | | report and fail on `mutate-exempt` reasons over nothing |
+| `-exempts` | | ask the tests about every edit a `mutate-exempt` reason covers, and fail on one they refuse |
 
 It exits 0 when every tested edit was refused and 1 when one survived. It exits 2 if it could
 not complete the run, a baseline failed, or any edit was inconclusive. It still reports any
