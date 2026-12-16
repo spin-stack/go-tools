@@ -273,12 +273,20 @@ func TestExemptsFailsOnAReasonATestRefutes(t *testing.T) {
 	assert.Equal(t, 1, status, "%s%s", out, errOut)
 	assert.Contains(t, out, "mutate: 2 mutation(s) planned across 1 file(s); running 2\n")
 	assert.NotContains(t, out, "(More)", "only the edits under the reason")
-	assert.True(t, strings.HasSuffix(out, "Remove the reason, or correct it where it covers another edit too:\n  less.go:4 (Less): < becomes >=\n"), "%s", out)
+	assert.True(t, strings.HasSuffix(out, "a test refused every one. Remove it:\n  less.go:4: < becomes >=\n"), "%s", out)
+
+	// One edit under the reason survives the test: the reason is still its answer.
+	write("less.go", "package exempt\n\nfunc Less(a, b int) bool {\n\treturn a < b && b < 10 // mutate-exempt: held\n}\n\nfunc More(a, b int) bool {\n\treturn a > b\n}\n")
+	status, out, errOut = mutateIn(t, repo, "-exempts", "-max", "100")
+	assert.Equal(t, 0, status, "%s%s", out, errOut)
+	assert.Contains(t, out, "  refused   less.go:4 (Less): && becomes ||\n")
+	assert.Contains(t, out, "  SURVIVED  less.go:4 (Less): the result is its left side alone\n")
+	assert.True(t, strings.HasSuffix(out, "OK: every mutate-exempt reason covers an edit no test refuses.\n"), "%s", out)
 
 	write("less_test.go", "package exempt\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !More(2, 1) || More(2, 2) {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n")
 	status, out, errOut = mutateIn(t, repo, "-exempts")
 	assert.Equal(t, 0, status, "%s%s", out, errOut)
-	assert.True(t, strings.HasSuffix(out, "OK: no test refuses an edit a mutate-exempt reason covers.\n"), "%s", out)
+	assert.True(t, strings.HasSuffix(out, "OK: every mutate-exempt reason covers an edit no test refuses.\n"), "%s", out)
 
 	write("less.go", "package exempt\n\nfunc Less(a, b int) bool {\n\treturn a < b\n}\n\nfunc More(a, b int) bool {\n\treturn a > b\n}\n")
 	status, out, _ = mutateIn(t, repo, "-exempts")

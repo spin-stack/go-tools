@@ -19,6 +19,7 @@ package mutate
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -48,6 +49,9 @@ type Mutation struct {
 	Start int    // byte offsets into the file as it is on disk
 	End   int
 	With  string
+	// Reason is the line the mutate-exempt reason over the edit starts on, where one is: only
+	// Exempted plans such an edit.
+	Reason int
 	// ID is the mutation's number in a run, from 1, which switches it on in its package's schema
 	// (Schemata). The caller numbers them.
 	ID int
@@ -255,7 +259,7 @@ func plan(path string, changed map[int]bool, which exempts) ([]Mutation, error) 
 	if ast.IsGenerated(file) {
 		return nil, nil
 	}
-	exempt := map[int]bool{}
+	exempt := map[int]int{}
 	if which != everyEdit {
 		exempt = exemptLines(fset, file)
 	}
@@ -264,11 +268,12 @@ func plan(path string, changed map[int]bool, which exempts) ([]Mutation, error) 
 	var out []Mutation
 	add := func(name string, m edit, reach []place) {
 		at := line(m.node)
-		if (exempt[at] || exempt[at-1]) != (which == onlyExempt) {
+		reason := cmp.Or(exempt[at], exempt[at-1])
+		if (reason != 0) != (which == onlyExempt) {
 			return
 		}
 		out = append(out, Mutation{
-			File: path, Line: at, Func: name, What: m.what,
+			File: path, Line: at, Func: name, What: m.what, Reason: reason,
 			Start: fset.Position(m.node.Pos()).Offset, End: fset.Position(m.node.End()).Offset, With: m.with,
 			site: m.site, role: m.role, reach: reach,
 		})
@@ -708,17 +713,18 @@ func moduleRoot(dir string) (string, error) {
 	}
 }
 
-// exemptLines are the lines a mutate-exempt comment is written on. The line under it is covered
+// exemptLines are the lines a mutate-exempt comment is written on, each to the line its reason
+// starts on, which tells one reason from another. The line under it is covered
 // by its caller, which asks about the line it is on and the one above - so covering it here too
 // would be a second answer to the same question, and one no test could tell from the first.
-func exemptLines(fset *token.FileSet, file *ast.File) map[int]bool {
-	out := map[int]bool{}
+func exemptLines(fset *token.FileSet, file *ast.File) map[int]int {
+	out := map[int]int{}
 	for _, group := range file.Comments {
 		if !isExempt(group) {
 			continue
 		}
 		for _, c := range group.List {
-			out[fset.Position(c.Pos()).Line] = true
+			out[fset.Position(c.Pos()).Line] = fset.Position(group.Pos()).Line
 		}
 	}
 	return out
