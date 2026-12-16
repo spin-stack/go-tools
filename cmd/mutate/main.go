@@ -121,7 +121,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "  no tests in: %s\n", strings.Join(packages, ", "))
 	}
 	if *exemptOnly {
-		return reportExempted(stdout, append(t.Refused, known...))
+		return reportExempted(stdout, t, known)
 	}
 	if len(survived) == 0 {
 		_, _ = fmt.Fprintln(stdout, "OK: every change this broke, a test refused.")
@@ -267,19 +267,35 @@ func exempted(files []string) ([]mutate.Mutation, error) {
 	return planned, nil
 }
 
-// reportExempted names each edit a test refused under a reason saying no test could, and answers
-// the exit status: 0 when there is none. An edit that survived is the reason holding.
-func reportExempted(stdout io.Writer, refused []mutate.Mutation) int {
+// reportExempted names each reason whose every edit a test refused - the reason says no test can
+// tell them from the code, and one does - and answers the exit status: 0 when there is none. A
+// reason with an edit that survived, or that no run could answer, is still that edit's answer.
+func reportExempted(stdout io.Writer, t mutate.Tally, known []mutate.Mutation) int {
+	type reason struct {
+		file string
+		line int
+	}
+	holds := map[reason]bool{}
+	for _, m := range slices.Concat(t.Survived, t.Inconclusive) {
+		holds[reason{m.File, m.Reason}] = true
+	}
+	refused := map[reason][]string{}
+	for _, m := range slices.Concat(t.Refused, known) {
+		if r := (reason{m.File, m.Reason}); !holds[r] {
+			refused[r] = append(refused[r], m.What)
+		}
+	}
 	if len(refused) == 0 {
-		_, _ = fmt.Fprintln(stdout, "OK: no test refuses an edit a mutate-exempt reason covers.")
+		_, _ = fmt.Fprintln(stdout, "OK: every mutate-exempt reason covers an edit no test refuses.")
 		return 0
 	}
 	lines := make([]string, 0, len(refused))
-	for _, m := range refused {
-		lines = append(lines, m.String())
+	for r, edits := range refused {
+		sort.Strings(edits)
+		lines = append(lines, fmt.Sprintf("%s:%d: %s", r.file, r.line, strings.Join(edits, "; ")))
 	}
 	sort.Strings(lines)
-	_, _ = fmt.Fprintln(stdout, "\nEach edit below sits under a mutate-exempt reason saying no test can tell it from the code, and a test refused it. Remove the reason, or correct it where it covers another edit too:")
+	_, _ = fmt.Fprintln(stdout, "\nEach mutate-exempt reason below says no test can tell the edits under it from the code, and a test refused every one. Remove it:")
 	for _, l := range lines {
 		_, _ = fmt.Fprintf(stdout, "  %s\n", l)
 	}
