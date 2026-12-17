@@ -574,28 +574,49 @@ func (cs *coverages) of(ctx context.Context, dir string) (*Coverage, error) {
 	return c.c, c.err
 }
 
-// Shard is the i-th of n shares of all, from 1, for n machines to ask about one each: every
-// package's edits in one share, since a package's are built into one binary and asked of one
-// baseline, and the packages dealt largest first to the share with the fewest edits so far, so
-// the shares come out about the same size. The same all gives the same shares on every machine.
+// Shard is the i-th of n shares of all, from 1, for n machines to ask about one each. A
+// package's edits stay in one share, since they are built into one binary and asked of one
+// baseline, unless it holds more than a share: then it is dealt in pieces of a quarter of one,
+// each asking its own baseline, as one machine could not build its edits that are built alone
+// in its time or on its disk. Pieces are dealt largest first to the share with the fewest edits
+// so far, so the shares come out about the same size, and the same all gives the same shares on
+// every machine.
 func Shard(all []Mutation, i, n int) []Mutation {
-	count := map[string]int{}
-	for _, m := range all {
-		count[filepath.Dir(m.File)]++
+	type piece struct {
+		pkg string
+		at  int
 	}
-	packages := slices.SortedFunc(maps.Keys(count), func(a, b string) int {
-		return cmp.Or(count[b]-count[a], strings.Compare(a, b))
+	size := map[string]int{}
+	for _, m := range all {
+		size[filepath.Dir(m.File)]++
+	}
+	perShare := (len(all) + n - 1) / n
+	quarter := max(1, perShare/4)
+	of := make([]piece, len(all))
+	seen := map[string]int{}
+	count := map[piece]int{}
+	for k, m := range all {
+		p := piece{pkg: filepath.Dir(m.File)}
+		if size[p.pkg] > perShare {
+			p.at = seen[p.pkg] / quarter
+		}
+		seen[p.pkg]++
+		of[k] = p
+		count[p]++
+	}
+	pieces := slices.SortedFunc(maps.Keys(count), func(a, b piece) int {
+		return cmp.Or(count[b]-count[a], strings.Compare(a.pkg, b.pkg), a.at-b.at)
 	})
 	load := make([]int, n)
-	share := map[string]int{}
-	for _, p := range packages {
+	share := map[piece]int{}
+	for _, p := range pieces {
 		least := slices.Index(load, slices.Min(load))
 		share[p] = least
 		load[least] += count[p]
 	}
 	var out []Mutation
-	for _, m := range all {
-		if share[filepath.Dir(m.File)] == i-1 {
+	for k, m := range all {
+		if share[of[k]] == i-1 {
 			out = append(out, m)
 		}
 	}

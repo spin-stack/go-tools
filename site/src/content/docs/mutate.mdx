@@ -190,7 +190,7 @@ cache that keeps a pull request's refused edits for its next run.
 | `-cache` | none | a directory to keep refused edits in between runs |
 | `-stale-exempts` | | report and fail on `mutate-exempt` reasons over nothing |
 | `-exempts` | | ask the tests about every edit a `mutate-exempt` reason covers, and fail on one they refuse |
-| `-shard` | none | `i/n`: ask only the i-th of n shares of the edits, whole packages each, about the same size, so n machines split one run |
+| `-shard` | none | `i/n`: ask only the i-th of n shares of the edits, about the same size, so n machines split one run: a package stays in one share unless it holds more than one, and is then dealt in pieces of a quarter of a share |
 
 It exits 0 when every tested edit was refused and 1 when one survived. It exits 2 if it could
 not complete the run, a baseline failed, or any edit was inconclusive. It still reports any
