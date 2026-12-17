@@ -3,6 +3,7 @@ package mutate_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,7 +23,7 @@ import (
 // them as it can rather than the first one exhaustively; under the cap, every edit is taken.
 // Shards keep a package whole, deal the largest first to the smallest share, and between them
 // hold every edit once.
-func TestShardsKeepAPackageWholeAndComeOutAboutEven(t *testing.T) {
+func TestShardsKeepAPackageWholeUnlessItHoldsMoreThanOneAndComeOutAboutEven(t *testing.T) {
 	var all []mutate.Mutation
 	// Not in the order of their names, so the order dealt is the counts'.
 	for pkg, n := range map[string]int{"a": 2, "b": 5, "c": 3, "d": 2} {
@@ -40,7 +41,35 @@ func TestShardsKeepAPackageWholeAndComeOutAboutEven(t *testing.T) {
 	assert.Equal(t, map[string]int{"b": 5, "d": 2}, packages(mutate.Shard(all, 1, 2)))
 	assert.Equal(t, map[string]int{"c": 3, "a": 2}, packages(mutate.Shard(all, 2, 2)))
 	assert.Len(t, mutate.Shard(all, 1, 1), 12)
-	assert.Equal(t, map[string]int{"d": 2}, packages(mutate.Shard(all, 4, 4)), "four shares of four packages: one each, the smallest last")
+	assert.Equal(t, map[string]int{"b": 3}, packages(mutate.Shard(all, 4, 4)),
+		"b holds more than a share of three, so it is dealt an edit at a time after the whole packages")
+
+	var big []mutate.Mutation
+	for i := range 40 {
+		big = append(big, mutate.Mutation{File: "big/x.go", Line: i + 1})
+	}
+	for i := range 4 {
+		big = append(big, mutate.Mutation{File: "small/x.go", Line: i + 1})
+	}
+	first, second := mutate.Shard(big, 1, 2), mutate.Shard(big, 2, 2)
+	assert.Equal(t, map[string]int{"big": 20, "small": 4}, packages(first), "pieces of five, a quarter of a share of 22")
+	assert.Equal(t, map[string]int{"big": 20}, packages(second))
+	assert.Equal(t, 1, first[0].Line, "a piece is edits in the order planned")
+	assert.Equal(t, 6, second[0].Line)
+
+	of := func(sizes map[string]int) []mutate.Mutation {
+		var out []mutate.Mutation
+		for _, pkg := range slices.Sorted(maps.Keys(sizes)) {
+			for i := range sizes[pkg] {
+				out = append(out, mutate.Mutation{File: pkg + "/x.go", Line: i + 1})
+			}
+		}
+		return out
+	}
+	assert.Equal(t, map[string]int{"x": 3}, packages(mutate.Shard(of(map[string]int{"x": 3, "y": 2}), 1, 2)),
+		"a share of five edits in two is three, which x does not exceed")
+	assert.Equal(t, map[string]int{"y": 5, "x": 1}, packages(mutate.Shard(of(map[string]int{"x": 7, "y": 5}), 1, 2)),
+		"a share of twelve in two is six, which x exceeds")
 }
 
 func TestACapIsSpreadOverTheChangedFunctions(t *testing.T) {

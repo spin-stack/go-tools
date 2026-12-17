@@ -272,13 +272,9 @@ func TestExemptsFailsOnAReasonATestRefutes(t *testing.T) {
 	write("less.go", "package exempt\n\nfunc Less(a, b int) bool {\n\treturn a < b // mutate-exempt: held\n}\n\nfunc More(a, b int) bool {\n\treturn a > b\n}\n")
 	write("less_test.go", "package exempt\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) || Less(2, 2) || !More(2, 1) || More(2, 2) {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n")
 
-	status, out, errOut := mutateIn(t, repo, "-exempts", "-shard", "2/2")
-	assert.Equal(t, 0, status, "the one package is the first share's: %s%s", out, errOut)
-	assert.Contains(t, out, "mutate: shard 2/2 holds 0 of the 2 edits\n")
-
-	status, out, errOut = mutateIn(t, repo, "-exempts", "-shard", "1/2")
-	assert.Equal(t, 1, status, "%s%s", out, errOut)
-	assert.Contains(t, out, "mutate: shard 1/2 holds 2 of the 2 edits\n")
+	status, out, errOut := mutateIn(t, repo, "-exempts", "-shard", "3/3")
+	assert.Equal(t, 0, status, "two edits are two pieces, dealt to the first two shares: %s%s", out, errOut)
+	assert.Contains(t, out, "mutate: shard 3/3 holds 0 of the 2 edits\n")
 
 	status, out, errOut = mutateIn(t, repo, "-exempts", "-shard", "1/1")
 	assert.Equal(t, 1, status, "%s%s", out, errOut)

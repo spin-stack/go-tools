@@ -1,6 +1,7 @@
 package mutate
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -242,14 +243,47 @@ func copyModule(ctx context.Context, src, dst string) (*treeCopy, error) {
 	// one it is told "not a git repository", fails with nothing broken, and refuses no edit. Never
 	// the checkout's own .git: a test's git that lands there writes into what every worktree
 	// commits from.
-	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
-		git := exec.CommandContext(ctx, "git", args...)
-		git.Dir = dst
-		if _, err := output("listing", git); err != nil {
-			return nil, fmt.Errorf("git %s in the copy: %w", strings.Join(args, " "), err)
-		}
+	// Its one commit is dated as the checkout's last, so a build stamped from git log is stamped
+	// as in the checkout, and a test that asks for the commit is answered.
+	if err := copyRepository(ctx, src, dst); err != nil {
+		return nil, err
 	}
 	return c, nil
+}
+
+// copyRepository makes dst a repository of every file it holds, committed as of src's last commit
+// when src has one. What git said is in the error: an exit status alone names no cause.
+func copyRepository(ctx context.Context, src, dst string) error {
+	var env []string
+	git := func(args ...string) error {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dst
+		cmd.Env = append(os.Environ(), env...)
+		_, err := output("listing", cmd)
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+			return fmt.Errorf("git %s in the copy: %w: %s", strings.Join(args, " "), err, bytes.TrimSpace(exit.Stderr))
+		}
+		if err != nil {
+			return fmt.Errorf("git %s in the copy: %w", strings.Join(args, " "), err)
+		}
+		return nil
+	}
+	if err := git("init", "-q"); err != nil {
+		return err
+	}
+	if err := git("add", "-A"); err != nil {
+		return err
+	}
+	when := exec.CommandContext(ctx, "git", "log", "-1", "--format=%aI%n%cI")
+	when.Dir = src
+	if date, err := output("listing", when); err == nil {
+		author, committer, _ := strings.Cut(strings.TrimSpace(string(date)), "\n")
+		env = []string{"GIT_AUTHOR_DATE=" + author, "GIT_COMMITTER_DATE=" + committer}
+		return git("-c", "user.name=mutate", "-c", "user.email=mutate@localhost", "-c", "commit.gpgsign=false",
+			"commit", "-q", "--no-verify", "--allow-empty", "-m", "the module as mutate copied it")
+	}
+	// A checkout with no commit yet: the copy has none either.
+	return nil
 }
 
 // moduleFiles is what of the module under root is copied, by its path from root: what git

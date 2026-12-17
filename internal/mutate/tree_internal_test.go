@@ -335,6 +335,23 @@ func putBack(t *testing.T, root, dir string) {
 	}
 }
 
+// The copy is committed as of the checkout's last commit, so a build stamped from git log is
+// stamped alike, and a test that asks for the commit is answered.
+func TestTheCopyIsCommittedAsTheCheckoutsLastCommit(t *testing.T) {
+	root := gitModule(t)
+	// Years ago, so a copy dated when it was made cannot match it.
+	gittest.Run(t, root, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "--date=2001-02-03T04:05:06Z", "-m", "base")
+	want := gittest.Run(t, root, "log", "-1", "--format=%aI")
+	tree := NewTree(t.TempDir())
+	if err := tree.in(t.Context(), filepath.Join(root, "p"), func(at, _ string) {
+		if got := gittest.Run(t, at, "log", "-1", "--format=%aI"); got != want {
+			t.Errorf("the copy's commit is dated %s, want the checkout's %s", got, want)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A test that asks git what the module holds is answered in the copy as in the checkout: the copy
 // is a repository of its own with every file it holds staged, which no run's reset takes away or
 // names as written. Without one, a gate over the files git lists fails with nothing broken.
