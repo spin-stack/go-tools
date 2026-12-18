@@ -221,7 +221,10 @@ type treeFile struct {
 	modTime time.Time
 }
 
-func copyModule(ctx context.Context, src, dst string) (*treeCopy, error) {
+// copyModule copies the module under src to dst: whole, or not at all. A copy stopped partway -
+// its run's sibling refused the edit while git add -A held the copy's index.lock - was kept, and
+// every later copy into dst failed on the lock (spin-stack/go-tools#222).
+func copyModule(ctx context.Context, src, dst string) (_ *treeCopy, err error) {
 	files, inGit, err := moduleFiles(ctx, src)
 	if err != nil {
 		return nil, err
@@ -230,6 +233,11 @@ func copyModule(ctx context.Context, src, dst string) (*treeCopy, error) {
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, removeAll(dst))
+		}
+	}()
 	for _, rel := range files {
 		if err := c.put(rel); err != nil {
 			return nil, err
