@@ -1,12 +1,15 @@
 package mutate
 
 import (
+	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spin-stack/go-tools/internal/gittest"
 )
@@ -377,5 +380,39 @@ func TestATestThatAsksGitWhatTheModuleHoldsIsAnsweredInTheCopy(t *testing.T) {
 	}
 	if got := tree.Wrote(); len(got) != 0 {
 		t.Errorf("the copy's own repository was named as written by a run: %v", got)
+	}
+}
+
+// A tree whose first copy was stopped partway - a run's sibling refused the edit, and first()
+// stopped the rest while this one's git add -A held the copy's index.lock - copies the module when
+// it is next used, under a context that runs. Kept, the half-made copy's lock failed every later
+// copy into the same directory: "Unable to create .../trees/10/0/.git/index.lock: File exists"
+// (spin-stack/go-tools#222).
+func TestATreeWhoseCopyWasStoppedCopiesTheModuleWhenNextUsed(t *testing.T) {
+	root := gitModule(t)
+	// Enough for git add -A to hold its lock while the test sees it.
+	files := map[string]string{}
+	for i := range 2000 {
+		files[fmt.Sprintf("p/many/f%04d.txt", i)] = "a file git add -A stages\n"
+	}
+	writeFiles(t, root, files)
+	tree := NewTree(t.TempDir())
+	ctx, stop := context.WithCancel(t.Context())
+	go func() {
+		lock := filepath.Join(tree.dir, "0", ".git", "index.lock")
+		for ctx.Err() == nil {
+			if _, err := os.Stat(lock); err == nil {
+				stop()
+			}
+			time.Sleep(20 * time.Microsecond)
+		}
+	}()
+	err := tree.in(ctx, filepath.Join(root, "p"), func(string, string) { t.Error("a stopped copy ran its tests") })
+	stop()
+	if err == nil || !strings.Contains(err.Error(), "git add -A") {
+		t.Fatalf("the copy was not stopped in git add -A, so this asks nothing: %v", err)
+	}
+	if err := tree.in(t.Context(), filepath.Join(root, "p"), func(at, _ string) { copiedAsGitSeesIt(t, at) }); err != nil {
+		t.Fatal(err)
 	}
 }
