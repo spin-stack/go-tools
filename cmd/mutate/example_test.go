@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -287,7 +288,7 @@ func TestExemptsFailsOnAReasonATestRefutes(t *testing.T) {
 	write("less.go", "package exempt\n\nfunc Less(a, b int) bool {\n\treturn a < b && b < 10 // mutate-exempt: held\n}\n\nfunc More(a, b int) bool {\n\treturn a > b\n}\n")
 	status, out, errOut = mutateIn(t, repo, "-exempts", "-max", "100")
 	assert.Equal(t, 0, status, "%s%s", out, errOut)
-	assert.Contains(t, out, "  refused   less.go:4 (Less): && becomes ||\n")
+	assert.Contains(t, out, "  refused   less.go:4 (Less): && becomes || (by TestLess)\n", "the refusal does not name its test")
 	assert.Contains(t, out, "  SURVIVED  less.go:4 (Less): the result is its left side alone\n")
 	assert.True(t, strings.HasSuffix(out, "OK: every mutate-exempt reason covers an edit no test refuses.\n"), "%s", out)
 
@@ -306,6 +307,41 @@ func TestExemptsFailsOnAReasonATestRefutes(t *testing.T) {
 	assert.Equal(t, 2, status, "a file that cannot be read is no answer: %s", out)
 	assert.Empty(t, out)
 	assert.Contains(t, errOut, "broken.go")
+}
+
+// A reason over an edit nothing can observe holds when the only test that fails with it in is an
+// importer's that fails without it too: spin's sweep of every reason reported such reasons as
+// refuted, one in five of those it reported (spin-stack/go-tools#237). Here caller's TestLoaded
+// passes its baseline and fails on every run after; the edit is said to have failed a flaky test,
+// and the reason is kept.
+func TestExemptsKeepsAReasonOnlyAFlakyTestFails(t *testing.T) {
+	repo := t.TempDir()
+	runs := strconv.Quote(filepath.Join(t.TempDir(), "runs"))
+	for name, body := range map[string]string{
+		"go.mod":          "module example.com/sweep\n\ngo 1.24\n",
+		"lib/lib.go":      "package lib\n\n// Ready is whether there is one.\nfunc Ready() bool {\n\tn := 1 // mutate-exempt: one is as ready as two\n\n\treturn n > 0\n}\n",
+		"lib/lib_test.go": "package lib\n\nimport \"testing\"\n\nfunc TestRuns(t *testing.T) {\n\t_ = Ready()\n}\n",
+		"caller/caller.go": "package caller\n\nimport \"example.com/sweep/lib\"\n\n// Ready is whether lib is.\n" +
+			"func Ready() bool { return lib.Ready() }\n",
+		"caller/caller_test.go": "package caller\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
+			"func TestReady(t *testing.T) {\n\tif !Ready() {\n\t\tt.Fatal(\"not ready\")\n\t}\n}\n\n" +
+			"func TestLoaded(t *testing.T) {\n\tf, err := os.OpenFile(" + runs + ", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)\n" +
+			"\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\t_, _ = f.WriteString(\".\")\n\t_ = f.Close()\n" +
+			"\tif info, err := os.Stat(" + runs + "); err != nil || info.Size() > 1 {\n\t\tt.Fatal(\"fails once its first run is over\")\n\t}\n}\n",
+	} {
+		path := filepath.Join(repo, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	}
+	gittest.Run(t, repo, "init", "-q")
+	gittest.Run(t, repo, "add", ".")
+
+	status, out, errOut := mutateIn(t, repo, "-exempts", "-j", "1")
+	assert.Equal(t, 0, status, "a reason only a flaky test fails was reported refuted: %s%s", out, errOut)
+	assert.Contains(t, out, "  FLAKY     lib/lib.go:5 (Ready): 1 becomes 2 (./caller: TestLoaded fails without the edit too)\n")
+	assert.Contains(t, out, "mutate: 0 refused, 0 survived, 0 did not build, 0 in packages with no tests\n"+
+		"  1 marked FLAKY above failed only a test that failed for something else: refused by none\n")
+	assert.True(t, strings.HasSuffix(out, "OK: every mutate-exempt reason covers an edit no test refuses.\n"), "%s", out)
 }
 
 // A -shard that is not i/n with 1 <= i <= n is refused before anything is listed or asked.
@@ -380,9 +416,10 @@ func (s *said) String() string {
 }
 
 // abridged is what a run says about the edits, without what differs from one run to the next:
-// how it bounds the tests' memory, how its package was built, where the time went, and the order
-// the edits finished in - each is said as it is answered, and two answered at once are said in
-// either order. They are sorted, so a survivor comes first.
+// how it bounds the tests' memory, how its package was built, where the time went, the order the
+// edits finished in - each is said as it is answered, and two answered at once are said in either
+// order - and which test refused an edit, of two that do: the first to, of tests run side by side.
+// They are sorted, so a survivor comes first.
 func abridged(out string) string {
 	var head, edits, tail []string
 	verdict := false
@@ -392,7 +429,12 @@ func abridged(out string) string {
 			tail = append(tail, line)
 		case strings.Contains(line, " planned across "):
 			head = append(head, line)
-		case strings.HasPrefix(line, "  SURVIVED  "), strings.HasPrefix(line, "  refused   "):
+		case strings.HasPrefix(line, "  SURVIVED  "):
+			edits = append(edits, line)
+		case strings.HasPrefix(line, "  refused   "):
+			if by := strings.LastIndex(line, " (by "); by >= 0 {
+				line = line[:by]
+			}
 			edits = append(edits, line)
 		case strings.HasPrefix(line, "mutate: ") && strings.Contains(line, " refused, "):
 			verdict = true
