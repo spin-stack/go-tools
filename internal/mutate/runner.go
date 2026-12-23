@@ -22,8 +22,11 @@ import (
 type Tally struct {
 	Survived []Mutation
 	// Refused are completed test failures, which the cache may keep.
-	Refused                       []Mutation
-	Inconclusive                  []Mutation
+	Refused      []Mutation
+	Inconclusive []Mutation
+	// Flaky failed only a test that failed for something else (confirm): neither refused nor let
+	// through, and never kept.
+	Flaky                         []Mutation
 	Killed, Unbuildable, Untested int
 	UntestedPackages              map[string]bool
 	// Wrote are the files the tests left, changed or removed where they ran, by their paths in
@@ -136,7 +139,14 @@ func (t *Tally) count(m Mutation, a Answer, w io.Writer) {
 	case Killed:
 		t.Killed++
 		t.Refused = append(t.Refused, m)
-		_, _ = fmt.Fprintf(w, "  refused   %s\n", m)
+		_, _ = fmt.Fprintf(w, "  refused   %s (by %s)\n", m, a.Failure)
+	case Flaky:
+		t.Flaky = append(t.Flaky, m)
+		how := "passed when asked again"
+		if a.Failure.Check == FailsWithout {
+			how = "fails without the edit too"
+		}
+		_, _ = fmt.Fprintf(w, "  FLAKY     %s (%s %s)\n", m, a.Failure, how)
 	case Exceeded, TimedOut:
 		t.Inconclusive = append(t.Inconclusive, m)
 		_, _ = fmt.Fprintf(w, "  INCONCLUSIVE  %s%s\n", m, stoppedBy(a))
@@ -246,22 +256,17 @@ func (b *importerBaselines) check(tree *Tree, dir, bin string) importerBaseline 
 }
 
 func (b *importerBaselines) measure(ctx context.Context, tree *Tree, dir, bin string) importerBaseline {
-	root, err := moduleRoot(dir)
+	name, root, err := importerName(dir)
 	if err != nil {
 		return importerBaseline{err: err}
 	}
-	rel, err := filepath.Rel(root, dir)
-	if err != nil {
-		return importerBaseline{err: err}
-	}
-	name := "./" + filepath.ToSlash(rel)
 	var said strings.Builder
 	var answer Answer
 	if bin != "" {
 		answer, err = askBinary(ctx, tree, "schema: run an importer's tests, unbroken", bin, dir, testEnv(), nil, Allowance{Run: b.ceiling})
 		said.WriteString(answer.Said)
-	} else {
-		answer, err = runPackage(ctx, tree, name, dir, root, "an importer's tests, unbroken",
+	} else if bin, err = tree.bin(); err == nil {
+		answer, err = runPackage(ctx, tree, bin, name, dir, root, "an importer's tests, unbroken",
 			nil, Allowance{Run: b.ceiling}, "", &said)
 	}
 	if err != nil {
@@ -288,6 +293,20 @@ func (b *importerBaselines) measure(ctx context.Context, tree *Tree, dir, bin st
 		broken[i] = name + ": " + test
 	}
 	return importerBaseline{broken: broken, err: errBrokenImporter}
+}
+
+// importerName is the package in dir as Importers names it, ./ and its directory from the module's
+// root, and that root.
+func importerName(dir string) (name, root string, err error) {
+	root, err = moduleRoot(dir)
+	if err != nil {
+		return "", "", err
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return "", "", err
+	}
+	return "./" + filepath.ToSlash(rel), root, nil
 }
 
 // failedTests is the top-level tests a test binary's -test.v output says failed, in order.
@@ -416,17 +435,17 @@ func (p pkgRun) built(ctx context.Context, m Mutation, s *Schema, c *Coverage) (
 			return Answer{Outcome: Survived}, nil
 		}
 		return p.slots.ask(ctx, func(tree *Tree) (Answer, error) {
-			return p.askImporter(ctx, tree, bin, dir, m.ID)
+			return p.askImporter(ctx, tree, p.importers[i], bin, dir, m.ID)
 		})
 	})
 }
 
 // first asks n side by side, and answers the first refusal or error once it has stopped the rest,
-// whose answers then say nothing; else the first that stopped at a limit, which a refusal still to
-// come outranks, since another's test refused the edit whatever this one's ran past; Survived where
-// every one is. An edit its own package's tests let through was asked of its importers one after another,
-// each a build and a run, and those of an edit of spin's auth server took 2m32s while the run's
-// other slots stood empty.
+// whose answers then say nothing; else the first that stopped at a limit or was Flaky, which a
+// refusal still to come outranks, since another's test refused the edit whatever this one's did;
+// Survived where every one is. An edit its own package's tests let through was asked of its
+// importers one after another, each a build and a run, and those of an edit of spin's auth server
+// took 2m32s while the run's other slots stood empty.
 func first(ctx context.Context, n int, ask func(ctx context.Context, i int) (Answer, error)) (Answer, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	type asked struct {
@@ -460,7 +479,9 @@ func first(ctx context.Context, n int, ask func(ctx context.Context, i int) (Ans
 	return held, nil
 }
 
-func (p pkgRun) askImporter(ctx context.Context, tree *Tree, bin, dir string, id int) (Answer, error) {
+// askImporter puts edit id to the tests of the importer name, in bin, the importer's binary with the
+// schema, which runs in dir; a test that fails is asked again with the edit and without (confirm).
+func (p pkgRun) askImporter(ctx context.Context, tree *Tree, name, bin, dir string, id int) (Answer, error) {
 	baseline := p.baselines.check(tree, dir, bin)
 	if baseline.err != nil {
 		return Answer{}, baseline.err
@@ -468,7 +489,16 @@ func (p pkgRun) askImporter(ctx context.Context, tree *Tree, bin, dir string, id
 	if !baseline.usable {
 		return Answer{Outcome: Survived}, nil
 	}
-	return Ask(ctx, tree, bin, dir, id, p.baselines.unbroken.allowance(dir, nil, p.ceiling), nil)
+	allowed := p.baselines.unbroken.allowance(dir, nil, p.ceiling)
+	answer, err := Ask(ctx, tree, bin, dir, id, allowed, nil)
+	if err != nil || answer.Outcome != Killed {
+		return answer, err
+	}
+	return confirm(ctx, answer, name, nil, func(ctx context.Context, only []string) (Answer, error) {
+		return ask(ctx, tree, "schema: run an importer's test, again with the edit", bin, dir, id, allowed, only)
+	}, func(ctx context.Context, only []string) (Answer, error) {
+		return ask(ctx, tree, "schema: run an importer's test, without the edit", bin, dir, 0, allowed, only)
+	})
 }
 
 // builds is the importers' binaries the run made, each once.

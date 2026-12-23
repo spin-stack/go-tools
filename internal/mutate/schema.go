@@ -372,7 +372,12 @@ func writeSchema(dir string, ms []Mutation, work string) (string, error) {
 // switched on, stopping at the first test that fails, or at a: only, when it names any, and
 // every test when it is nil.
 func Ask(ctx context.Context, tree *Tree, bin, dir string, id int, a Allowance, only []string) (Answer, error) {
-	answer, err := askBinary(ctx, tree, "schema: run one edit", bin, dir, testEnv(switchEnv+"="+strconv.Itoa(id)), only, a)
+	return ask(ctx, tree, "schema: run one edit", bin, dir, id, a, only)
+}
+
+// ask is Ask, its process counted under what; an id of 0 switches no edit on.
+func ask(ctx context.Context, tree *Tree, what, bin, dir string, id int, a Allowance, only []string) (Answer, error) {
+	answer, err := askBinary(ctx, tree, what, bin, dir, testEnv(switchEnv+"="+strconv.Itoa(id)), only, a)
 	if err != nil {
 		return answer, err
 	}

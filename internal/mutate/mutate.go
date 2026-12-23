@@ -771,12 +771,46 @@ const (
 	Exceeded
 	// TimedOut: a test or a run stopped at its time allowance.
 	TimedOut
+	// Flaky: the only test that failed with the edit in failed for something else (confirm). It
+	// refuses nothing, and lets nothing through.
+	Flaky
+)
+
+// Failure is the test that failed with an edit in: Test, of the edit's own package's tests or, where
+// Package names one, of that importer's, as Importers names it (./ and its directory from the
+// module's root). Test is empty where the test binary failed and named none.
+type Failure struct {
+	Package, Test string
+	// Check is what asking it again said; zero where it was asked once.
+	Check Check
+}
+
+func (f Failure) String() string {
+	test := cmp.Or(f.Test, "its test binary, which named no test")
+	if f.Package == "" {
+		return test
+	}
+	return f.Package + ": " + test
+}
+
+// Check is what a test that failed with an edit in said asked again (confirm).
+type Check int
+
+const (
+	// Confirmed: it failed again with the edit in, and passed without it.
+	Confirmed Check = iota + 1
+	// PassedAgain: it passed when asked again with the edit in.
+	PassedAgain
+	// FailsWithout: it failed again with the edit in, and without it too.
+	FailsWithout
 )
 
 // Answer is what the tests asked about one mutation did, and said.
 type Answer struct {
 	Outcome Outcome
 	Said    string
+	// Failure is, of a Killed or a Flaky, the test that failed with the edit in.
+	Failure Failure
 	// RanPast is, of a TimedOut, the test stopped, empty where it was the run; Allowed is what it
 	// ran past.
 	RanPast string
@@ -847,9 +881,79 @@ func askBinary(ctx context.Context, tree *Tree, what, bin, pkgDir string, env, o
 		answer.Outcome, answer.RanPast, answer.Allowed = TimedOut, test, ranPast
 	case ranOut:
 		answer.Outcome, answer.Allowed = TimedOut, a.Run
+	default:
+		// Killed, the zero Outcome: a test that fails is the edit refused, not this run failing.
+		answer.Failure.Test = failedTest(answer.Said, only)
 	}
-	// Otherwise Killed, the zero Outcome: a test that fails is the edit refused, not this run failing.
 	return answer, nil
+}
+
+// failedTest is the test a test binary's -test.v output says stopped it: the last top-level test it
+// says failed, of only where the run named its tests, else the one it started last and never ended
+// - one that exited the process, or whose goroutine panicked. Empty where it names neither: a
+// TestMain that failed. Not the first: a test that runs another test binary prints its -test.v,
+// whose failures come before the test's own end, and -test.failfast starts no test after that end.
+func failedTest(out string, only []string) string {
+	failed := failedTests(out)
+	if only != nil {
+		failed = slices.DeleteFunc(failed, func(test string) bool { return !slices.Contains(only, test) })
+	}
+	if len(failed) > 0 {
+		return failed[len(failed)-1]
+	}
+	running := ""
+	for line := range strings.SplitSeq(out, "\n") {
+		if test := framed(testStart, line, false); test != "" {
+			running = test
+		} else if test := framed(testOver, line, true); test == running {
+			running = ""
+		}
+	}
+	return running
+}
+
+// confirm is a, the answer of a test of pkg's (Failure) that failed with the edit in, once that
+// test is asked again: alone - or what was asked, where it named none - with the edit in, and then
+// without it. Killed only where it fails with the edit both times and passes without it; otherwise
+// Flaky. A test that passes with the edit in, or fails without it, failed for something the edit
+// did not do: an importer's tests are asked whole beside every other edit's, under load, of a
+// baseline run once, and one in five of the refusals a sweep of spin's reported was such a
+// failure (#237). A name the binary has no test of - read off another binary's -test.v, which a
+// test that runs one printed after its own failure - runs nothing and passes: what was asked is
+// asked instead, and names the test.
+func confirm(ctx context.Context, a Answer, pkg string, asked []string, again, without func(context.Context, []string) (Answer, error)) (Answer, error) {
+	a.Failure.Package = pkg
+	only := asked
+	if a.Failure.Test != "" {
+		only = []string{a.Failure.Test}
+	}
+	a.Outcome, a.Failure.Check = Flaky, PassedAgain
+	re, err := again(ctx, only)
+	if err != nil {
+		return Answer{}, err
+	}
+	if _, ran := testTimes(re.Said)[a.Failure.Test]; re.Outcome == Survived && !ran && a.Failure.Test != "" {
+		only = asked
+		if re, err = again(ctx, only); err != nil {
+			return Answer{}, err
+		}
+		a.Failure.Test = re.Failure.Test
+	}
+	a.Said += re.Said
+	if re.Outcome == Survived {
+		return a, nil
+	}
+	clean, err := without(ctx, only)
+	if err != nil {
+		return Answer{}, err
+	}
+	a.Said += clean.Said
+	if clean.Outcome != Survived {
+		a.Failure.Check = FailsWithout
+		return a, nil
+	}
+	a.Outcome, a.Failure.Check = Killed, Confirmed
+	return a, nil
 }
 
 // Asked is how one mutation is put to the tests.
@@ -906,15 +1010,6 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		return Answer{}, err
 	}
 	defer done()
-	// The package's own tests are named from its directory; its importers, from the module's
-	// root, from where this runs.
-	type testRun struct {
-		dir       string
-		pkgs      []string
-		only      []string
-		what      string // what its processes are counted under
-		baselines *importerBaselines
-	}
 	var runs []testRun
 	if tests && (a.Reaching == nil || len(a.Reaching) > 0) {
 		runs = append(runs, testRun{dir: dir, pkgs: []string{"."}, only: a.Reaching, what: "the package's tests"})
@@ -942,19 +1037,8 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		answer, err := first(ctx, len(lines), func(ctx context.Context, i int) (Answer, error) {
 			return slots.ask(ctx, func(tree *Tree) (Answer, error) {
 				path, pkgDir, _ := strings.Cut(lines[i], " ")
-				unbroken := a.Unbroken
-				if set.baselines != nil {
-					baseline := set.baselines.check(tree, pkgDir, "")
-					if baseline.err != nil {
-						return Answer{}, baseline.err
-					}
-					if !baseline.usable {
-						return Answer{Outcome: Survived}, nil
-					}
-					unbroken = set.baselines.unbroken
-				}
 				var own strings.Builder
-				answer, err := runPackage(ctx, tree, path, pkgDir, set.dir, set.what, set.only, unbroken.allowance(pkgDir, set.only, ceiling), a.Overlay, &own)
+				answer, err := a.askPackage(ctx, tree, set, path, pkgDir, ceiling, &own)
 				mu.Lock()
 				said.WriteString(own.String())
 				mu.Unlock()
@@ -967,6 +1051,56 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		}
 	}
 	return Answer{Outcome: Survived, Said: saying()}, nil
+}
+
+// testRun is one set of packages Run asks: the package's own tests, named from its directory, or
+// its importers', from the module's root, from where this runs.
+type testRun struct {
+	dir       string
+	pkgs      []string
+	only      []string
+	what      string // what its processes are counted under
+	baselines *importerBaselines
+}
+
+// askPackage builds the tests of the package of set at path, which run in pkgDir, with the edit a
+// asks about, and runs them in the tree, writing what they said to said. An importer's are asked
+// once its tests pass with nothing broken, and a test of its that fails is asked again (confirm):
+// in the binary that failed, and without the edit in a build of its own.
+func (a Asked) askPackage(ctx context.Context, tree *Tree, set testRun, path, pkgDir string, ceiling time.Duration, said *strings.Builder) (Answer, error) {
+	unbroken, importer := a.Unbroken, ""
+	if set.baselines != nil {
+		baseline := set.baselines.check(tree, pkgDir, "")
+		if baseline.err != nil {
+			return Answer{}, baseline.err
+		}
+		if !baseline.usable {
+			return Answer{Outcome: Survived}, nil
+		}
+		var err error
+		if importer, _, err = importerName(pkgDir); err != nil {
+			return Answer{}, err
+		}
+		unbroken = set.baselines.unbroken
+	}
+	bin, err := tree.bin()
+	if err != nil {
+		return Answer{}, err
+	}
+	allowed := unbroken.allowance(pkgDir, set.only, ceiling)
+	answer, err := runPackage(ctx, tree, bin, path, pkgDir, set.dir, set.what, set.only, allowed, a.Overlay, said)
+	if err != nil || answer.Outcome != Killed || importer == "" {
+		return answer, err
+	}
+	return confirm(ctx, answer, importer, set.only, func(ctx context.Context, only []string) (Answer, error) {
+		return runBuilt(ctx, tree, bin, path, pkgDir, "an importer's test, again with the edit", only, allowed, said)
+	}, func(ctx context.Context, only []string) (Answer, error) {
+		unbroken, err := tree.bin()
+		if err != nil {
+			return Answer{}, err
+		}
+		return runPackage(ctx, tree, unbroken, path, pkgDir, set.dir, "an importer's test, without the edit", only, allowed, "", said)
+	})
 }
 
 // unbuildable is whether the edit a asks about does not build in the package in dir; never where a
@@ -1015,14 +1149,10 @@ func buildsWith(ctx context.Context, dir, overlay string) (bool, error) {
 	return err == nil, nil
 }
 
-// runPackage builds the tests of the package at path, from dir, and runs them in the tree's copy
-// of pkgDir for no longer than allowed, writing what they said to said. Survived where it has no
-// test this build would run.
-func runPackage(ctx context.Context, tree *Tree, path, pkgDir, dir, what string, only []string, allowed Allowance, overlay string, said *strings.Builder) (Answer, error) {
-	bin, err := tree.bin()
-	if err != nil {
-		return Answer{}, err
-	}
+// runPackage builds the tests of the package at path, from dir, into bin, one of the tree's
+// (Tree.bin), and runs them in the tree's copy of pkgDir for no longer than allowed, writing what
+// they said to said. Survived where it has no test this build would run.
+func runPackage(ctx context.Context, tree *Tree, bin, path, pkgDir, dir, what string, only []string, allowed Allowance, overlay string, said *strings.Builder) (Answer, error) {
 	args := []string{"test", "-c", "-vet=off", "-o", bin}
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
@@ -1041,6 +1171,11 @@ func runPackage(ctx context.Context, tree *Tree, path, pkgDir, dir, what string,
 	if _, err := os.Stat(bin); err != nil {
 		return Answer{Outcome: Survived}, nil //nolint:nilerr // no test binary: the package has no tests
 	}
+	return runBuilt(ctx, tree, bin, path, pkgDir, what, only, allowed, said)
+}
+
+// runBuilt runs bin, the tests of the package at path runPackage built, as runPackage does.
+func runBuilt(ctx context.Context, tree *Tree, bin, path, pkgDir, what string, only []string, allowed Allowance, said *strings.Builder) (Answer, error) {
 	answer, err := askBinary(ctx, tree, "alone: run "+what, bin, pkgDir, testEnv(), only, allowed)
 	if err != nil {
 		return answer, err

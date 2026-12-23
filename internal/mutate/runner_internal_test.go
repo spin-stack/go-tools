@@ -1,6 +1,7 @@
 package mutate
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -214,5 +215,68 @@ func TestARunListsEachPackageOnceForAllItsEdits(t *testing.T) {
 	ask()
 	if got := listed() - first; got != 0 {
 		t.Errorf("two more edits of a package already listed started %d more listings", got)
+	}
+}
+
+// The test that refused an edit is the one the binary said failed last, of those it was asked to
+// run - a test that runs another test binary prints that one's failures before its own - or, where
+// it said none did, the one it was running when it stopped: code that exits the process, or panics
+// in a goroutine of its own, leaves no --- FAIL line. A binary that stopped between tests names none.
+func TestARefusalNamesTheTestThatStoppedTheBinary(t *testing.T) {
+	for _, c := range []struct {
+		name, out string
+		only      []string
+		test      string
+	}{
+		{"one failed", "=== RUN   TestA\n--- PASS: TestA (0.00s)\n=== RUN   TestB\n    b_test.go:9: wrong\n--- FAIL: TestB (0.00s)\nFAIL\n", nil, "TestB"},
+		{"after another binary's", "=== RUN   TestB\n=== RUN   TestInner\n--- FAIL: TestInner (0.00s)\n--- FAIL: TestB (0.00s)\nFAIL\n", nil, "TestB"},
+		{"of the tests asked", "=== RUN   TestB\n=== PAUSE TestB\n=== RUN   TestA\n--- FAIL: TestB (0.00s)\n--- FAIL: TestInner (0.00s)\n--- PASS: TestA (0.01s)\nFAIL\n", []string{"TestA", "TestB"}, "TestB"},
+		{"one exited", "=== RUN   TestA\n--- PASS: TestA (0.00s)\n=== RUN   TestB\n=== RUN   TestB/sub\nfatal: gone\n", nil, "TestB"},
+		{"between tests", "=== RUN   TestA\n--- PASS: TestA (0.00s)\nteardown failed\n", nil, ""},
+		{"before any", "setup failed\n", nil, ""},
+	} {
+		if got := failedTest(c.out, c.only); got != c.test {
+			t.Errorf("%s: %q named, not %q", c.name, got, c.test)
+		}
+	}
+}
+
+// A test asked again is asked alone, with the edit in and then without it, and refuses the edit
+// only where it fails and then passes. A name the binary has no test of - another binary's, which
+// a test printed after its own end - runs nothing and passes: the tests first asked are asked
+// instead, and name the test. One that exited the binary, which leaves no end line, is its own.
+func TestARefusalIsAskedAgainOfTheTestItNames(t *testing.T) {
+	failed := func(test string) Answer {
+		return Answer{Outcome: Killed, Said: "--- FAIL: " + test + " (0.00s)\n", Failure: Failure{Test: test}}
+	}
+	for _, c := range []struct {
+		name, test string
+		again      map[string]Answer
+		want       Failure
+		asks       string
+	}{
+		{"one it names", "TestB", map[string]Answer{"TestB": failed("TestB")}, Failure{"./caller", "TestB", Confirmed}, "again TestB, without TestB"},
+		{"one it has no test of", "TestInner", map[string]Answer{"TestInner": {Outcome: Survived, Said: "testing: warning: no tests to run\nPASS\n"}, "TestA TestB": failed("TestB")},
+			Failure{"./caller", "TestB", Confirmed}, "again TestInner, again TestA TestB, without TestA TestB"},
+		{"one that exited", "TestB", map[string]Answer{"TestB": {Outcome: Killed, Said: "=== RUN   TestB\nfatal: gone\n", Failure: Failure{Test: "TestB"}}},
+			Failure{"./caller", "TestB", Confirmed}, "again TestB, without TestB"},
+	} {
+		var asks []string
+		ask := func(how string, answers map[string]Answer) func(context.Context, []string) (Answer, error) {
+			return func(_ context.Context, only []string) (Answer, error) {
+				asks = append(asks, how+" "+strings.Join(only, " "))
+				if answer, ok := answers[strings.Join(only, " ")]; ok {
+					return answer, nil
+				}
+				return Answer{Outcome: Survived, Said: "--- PASS: TestB (0.00s)\n"}, nil
+			}
+		}
+		got, err := confirm(t.Context(), failed(c.test), "./caller", []string{"TestA", "TestB"}, ask("again", c.again), ask("without", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Outcome != Killed || got.Failure != c.want || strings.Join(asks, ", ") != c.asks {
+			t.Errorf("%s: %v by %+v, asked %q; want a refusal by %+v, asked %q", c.name, got.Outcome, got.Failure, asks, c.want, c.asks)
+		}
 	}
 }

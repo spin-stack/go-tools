@@ -118,19 +118,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		t.Killed += len(known)
 	}
 	reportCosts(stdout, time.Since(started))
+	reportCounts(stdout, t)
 	survived := t.Survived
-	_, _ = fmt.Fprintf(stdout, "mutate: %d refused, %d survived, %d did not build, %d in packages with no tests\n",
-		t.Killed, len(survived), t.Unbuildable, t.Untested)
-	if len(t.UntestedPackages) > 0 {
-		// Said rather than counted as a survivor: a package with no tests is a decision
-		// somebody made, and this gate is about the tests that exist.
-		packages := make([]string, 0, len(t.UntestedPackages))
-		for p := range t.UntestedPackages {
-			packages = append(packages, p)
-		}
-		sort.Strings(packages)
-		_, _ = fmt.Fprintf(stdout, "  no tests in: %s\n", strings.Join(packages, ", "))
-	}
 	if *exemptOnly {
 		return reportExempted(stdout, t, known)
 	}
@@ -147,6 +136,26 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		"run can reach (root, KVM, a cloud account), `mutate-lane: <TestName>` in its doc comment, naming "+
 		"the lane's test that holds it.")
 	return 1
+}
+
+// reportCounts says how many edits each outcome had, and the packages that had no tests.
+func reportCounts(stdout io.Writer, t mutate.Tally) {
+	_, _ = fmt.Fprintf(stdout, "mutate: %d refused, %d survived, %d did not build, %d in packages with no tests\n",
+		t.Killed, len(t.Survived), t.Unbuildable, t.Untested)
+	if len(t.Flaky) > 0 {
+		// Counted as neither: a test that fails without the edit, or passes with it, says nothing of it.
+		_, _ = fmt.Fprintf(stdout, "  %d marked FLAKY above failed only a test that failed for something else: refused by none\n", len(t.Flaky))
+	}
+	if len(t.UntestedPackages) > 0 {
+		// Said rather than counted as a survivor: a package with no tests is a decision
+		// somebody made, and this gate is about the tests that exist.
+		packages := make([]string, 0, len(t.UntestedPackages))
+		for p := range t.UntestedPackages {
+			packages = append(packages, p)
+		}
+		sort.Strings(packages)
+		_, _ = fmt.Fprintf(stdout, "  no tests in: %s\n", strings.Join(packages, ", "))
+	}
 }
 
 // confine holds each test process in a cgroup of its own where this run was delegated one, and
@@ -287,7 +296,7 @@ func reportExempted(stdout io.Writer, t mutate.Tally, known []mutate.Mutation) i
 		line int
 	}
 	holds := map[reason]bool{}
-	for _, m := range slices.Concat(t.Survived, t.Inconclusive) {
+	for _, m := range slices.Concat(t.Survived, t.Inconclusive, t.Flaky) {
 		holds[reason{m.File, m.Reason}] = true
 	}
 	refused := map[reason][]string{}
