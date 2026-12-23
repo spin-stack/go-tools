@@ -405,6 +405,103 @@ func layered(t *testing.T) {
 	t.Chdir(dir)
 }
 
+// An importer's test that fails with nothing to do with the edit refuses nothing: one that fails
+// every other run, or every run after its first, as a test does under load or once something it
+// shares has moved. Its importer's baseline was its first run, and passed, so an edit nothing
+// observes - n of one, which is as ready as two - was refused by the failure that came next
+// (spin-stack/go-tools#237). Asked again with the edit in and without it, the test is said to be
+// flaky, and the edit refused by none: in the package's binary, of a test that fails every other
+// run, and built alone, of one that fails every run after its first.
+func TestAnImporterTestThatFailsWithoutTheEditRefusesNothing(t *testing.T) {
+	for _, c := range []struct {
+		name, built string
+		line        int
+		fails, said string
+	}{
+		{"in the package's binary", "1 edit(s) in one binary, 0 built alone", 5, "runs%2 == 0", "passed when asked again"},
+		{"built alone", "0 edit(s) in one binary, 1 built alone", 11, "runs > 1", "fails without the edit too"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			flaky(t, c.fails)
+			m := editOf(t, filepath.Join("lib", "lib.go"), c.line, "1 becomes 2")
+			m.ID = 1
+			var said strings.Builder
+			tally, err := mutate.RunAll(t.Context(), []mutate.Mutation{m}, map[string][]string{"lib": {"./caller"}}, "2m", 1, &said)
+			require.NoError(t, err, "%s", said.String())
+			require.Contains(t, said.String(), "  lib: "+c.built+"\n")
+			assert.Zero(t, tally.Killed, "an edit nothing observes was refused by a test that fails without it: %s", said.String())
+			assert.Empty(t, tally.Refused)
+			assert.Contains(t, said.String(), "  FLAKY     "+m.String()+" (./caller: TestLoaded "+c.said+")\n",
+				"the test that failed is not named as flaky")
+		})
+	}
+}
+
+// A test that fails with the edit in, again, and passes without it refuses the edit, and the
+// report names it, not the failure of another binary's it printed first: caller's TestReady holds
+// what Ready and Wide answer, beside a TestLoaded that fails every other run. In the package's
+// binary and built alone.
+func TestAnImporterTestThatRefusesAnEditIsNamed(t *testing.T) {
+	flaky(t, "runs%2 == 0")
+	file := filepath.Join("lib", "lib.go")
+	edits := []mutate.Mutation{editOf(t, file, 6, "> becomes <="), editOf(t, file, 12, "0 becomes 1")}
+	for i := range edits {
+		edits[i].ID = i + 1
+	}
+	var said strings.Builder
+	tally, err := mutate.RunAll(t.Context(), edits, map[string][]string{"lib": {"./caller"}}, "2m", 1, &said)
+	require.NoError(t, err, "%s", said.String())
+	require.Contains(t, said.String(), "  lib: 1 edit(s) in one binary, 1 built alone\n")
+	assert.Equal(t, 2, tally.Killed, "%s", said.String())
+	for _, m := range edits {
+		assert.Contains(t, said.String(), "  refused   "+m.String()+" (by ./caller: TestReady)\n",
+			"the refusal does not name the test that refused it")
+	}
+}
+
+// flaky is a module, and the directory this runs from, whose lib's Ready and Wide - Ready of an
+// int64, whose literal no schema builds an edit of - are called by lib's own test, which checks
+// nothing, and held by its importer caller's TestReady, which first prints a failure of another
+// binary's, as a test that runs one does. caller's TestLoaded reads nothing of lib, and fails on
+// the runs fails names, counted across every process that runs it.
+func flaky(t *testing.T, fails string) {
+	t.Helper()
+	dir := t.TempDir()
+	runs := strconv.Quote(filepath.Join(t.TempDir(), "runs"))
+	for name, body := range map[string]string{
+		"go.mod": "module example.com/flaky\n\ngo 1.24\n",
+		"lib/lib.go": "package lib\n\n// Ready is whether there is one.\nfunc Ready() bool {\n\tn := 1\n\treturn n > 0\n}\n\n" +
+			"// Wide is Ready, of an int64.\nfunc Wide() bool {\n\tvar n int64 = 1\n\treturn n > 0\n}\n",
+		"lib/lib_test.go": "package lib\n\nimport \"testing\"\n\nfunc TestRuns(t *testing.T) {\n\t_, _ = Ready(), Wide()\n}\n",
+		"caller/caller.go": "package caller\n\nimport \"example.com/flaky/lib\"\n\n// Ready is whether lib is, both ways.\n" +
+			"func Ready() bool { return lib.Ready() && lib.Wide() }\n",
+		"caller/caller_test.go": "package caller\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
+			"func TestReady(t *testing.T) {\n\t_, _ = os.Stdout.WriteString(\"--- FAIL: TestInner (0.00s)\\n\")\n\tif !Ready() {\n\t\tt.Fatal(\"not ready\")\n\t}\n}\n\n" +
+			"func TestLoaded(t *testing.T) {\n\tf, err := os.OpenFile(" + runs + ", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)\n" +
+			"\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\t_, _ = f.WriteString(\".\")\n\t_ = f.Close()\n" +
+			"\tinfo, err := os.Stat(" + runs + ")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n" +
+			"\tif runs := info.Size(); " + fails + " {\n\t\tt.Fatalf(\"run %d fails, whatever the code\", runs)\n\t}\n}\n",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+	}
+	t.Chdir(dir)
+}
+
+// editOf is the edit Plan makes on line of file that does what.
+func editOf(t *testing.T, file string, line int, what string) mutate.Mutation {
+	t.Helper()
+	plan, err := mutate.Plan(file, nil)
+	require.NoError(t, err)
+	for _, m := range plan {
+		if m.Line == line && m.What == what {
+			return m
+		}
+	}
+	t.Fatalf("no edit on line %d does %q: %v", line, what, whats(plan))
+	return mutate.Mutation{}
+}
+
 // Each test process has a temporary directory of its own, emptied after it: the same tests run
 // in many processes at once here, which go test never does, and a path a test or the code makes
 // under os.TempDir() - a cache folder named by the millisecond - was one they all shared, so a
