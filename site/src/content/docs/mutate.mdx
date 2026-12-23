@@ -54,7 +54,9 @@ The code, the tests and both outputs on this page are files in
 [`cmd/mutate/testdata/example`](https://github.com/spin-stack/go-tools/tree/main/cmd/mutate/testdata/example).
 `TestTheExampleTheSiteShows` runs `mutate` over them on every CI run and fails if the output
 changes. The timing table a run also prints is left out here, and the edits, which a run reports
-in the order they finish, are sorted.
+in the order they finish, are sorted. A run also names the test that refused each edit, as
+`(by TestACallWithinTheIntervalIsRefused)`. That is left out too: of two tests that refuse an
+edit, it names the first to fail, and they run side by side.
 </Aside>
 
 ## When a survivor is not a missing test
@@ -206,6 +208,17 @@ that the copy doesn't have, or a path it shares with a test run beside it.
 
 Before asking about edits, `mutate` checks the importers on unmodified code. A failing
 baseline makes the run exit 2 and names the importer and the test.
+
+### An importer's test that fails for something else
+
+An importer's tests are asked whole, beside every other edit's, and their baseline runs once. A
+test that passed then can still fail later, under load or once something it shares has changed,
+and the edit would read as refused when nothing observes it. So when an importer's test fails with
+an edit in, `mutate` asks that test again, alone: once more with the edit, then once without it.
+The test refuses the edit only when it fails with the edit both times and passes without it.
+Otherwise the edit is marked `FLAKY`, naming the test and whether it passed the second time or
+failed without the edit too. A `FLAKY` edit counts as neither refused nor survived, the cache does
+not keep it, and it does not change the exit status.
 
 ### Tests that need an environment
 
