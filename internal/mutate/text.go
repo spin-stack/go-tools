@@ -260,47 +260,47 @@ func sqlTokens(source string) []sqlToken {
 	line, start := 1, true
 	for i := 0; i < len(source); {
 		rest := source[i:]
-		// Each group matches one character at least, and the last any one, so the first
-		// group that is not empty is the one that matched.
-		groups := sqlLexeme.FindStringSubmatch(rest)
-		group := slices.IndexFunc(groups[1:], func(g string) bool { return g != "" })
-		kind, n := lexemeKinds[group], len(groups[0])
+		// Each group matches one character at least, and the last any one, so the match is
+		// never empty, and the first group that is not empty is the one that matched. The
+		// token is the match, or what it starts, and the loop takes it whole: no index read
+		// here can leave it empty and the loop where it is.
+		text := sqlLexeme.FindString(rest)
+		kind := lexemeKinds[slices.IndexFunc(sqlLexeme.FindStringSubmatch(rest)[1:], func(g string) bool { return g != "" })]
 		switch {
 		case start && (strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, "//")):
-			comment, _, _ := strings.Cut(rest, "\n")
-			kind, n = tokComment, len(comment)
+			comment, _, _ := strings.Cut(rest[len(text):], "\n")
+			kind, text = tokComment, text+comment
 		case kind == tokOperator:
-			n = len(operatorOf(rest[:n]))
+			text = operatorOf(text)
 		case kind == tokTag:
-			kind, n, body = tagged(rest, n, body, prev)
+			kind, text, body = tagged(rest, text, body, prev)
 		}
 		if kind == tokSpace {
-			start = start || strings.Contains(rest[:n], "\n")
+			start = start || strings.Contains(text, "\n")
 		} else {
-			out = append(out, sqlToken{text: rest[:n], at: i, line: line, kind: kind})
-			start, prev = false, rest[:n]
+			out = append(out, sqlToken{text: text, at: i, line: line, kind: kind})
+			start, prev = false, text
 		}
-		line += strings.Count(rest[:n], "\n")
-		i += n
+		line += strings.Count(text, "\n")
+		i += len(text)
 	}
 	return out
 }
 
-// tagged is what the dollar quote's tag that rest starts with, n bytes long, is, with the DO's body
-// this is in after it: the end of that body, the start of one where it follows a DO, and otherwise
+// tagged is the token a dollar quote's tag, which rest starts with, starts, and the DO's body this
+// is in after it: the tag alone where it ends that body or starts one after a DO, and otherwise
 // a string up to the tag again, or to the end.
-func tagged(rest string, n int, body, prev string) (tokKind, int, string) {
-	tag := rest[:n]
+func tagged(rest, tag, body, prev string) (tokKind, string, string) {
 	switch {
 	case tag == body:
-		return tokPunct, n, ""
+		return tokPunct, tag, ""
 	case strings.EqualFold(prev, "do"):
-		return tokPunct, n, tag
+		return tokPunct, tag, tag
 	}
-	if end := strings.Index(rest[n:], tag); end >= 0 {
-		return tokQuoted, n + end + n, body
+	if _, after, found := strings.Cut(rest[len(tag):], tag); found {
+		return tokQuoted, rest[:len(rest)-len(after)], body
 	}
-	return tokQuoted, len(rest), body
+	return tokQuoted, rest, body
 }
 
 // operatorOf is the operator op starts with, op a run of the characters operators are made of,
