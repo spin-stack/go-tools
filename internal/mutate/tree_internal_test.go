@@ -355,6 +355,63 @@ func TestTheCopyIsCommittedAsTheCheckoutsLastCommit(t *testing.T) {
 	}
 }
 
+// The copy's history is the checkout's: the checkout's last commit is the parent of the copy's, and
+// its tags are the copy's, so a test that reads a release reachable from HEAD runs in the copy as in
+// the checkout. In a copy of one commit with no tags it skipped, and every edit only it would refuse
+// went through (go-tools#239). The objects are read where the checkout keeps them, and the copy
+// writes nothing there; a shallow checkout's copy stops where the checkout does.
+func TestTheCopysHistoryAndTagsAreTheCheckouts(t *testing.T) {
+	root := gitModule(t)
+	commit := func(dir, msg string) {
+		gittest.Run(t, dir, "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg)
+	}
+	commit(root, "base")
+	gittest.Run(t, root, "tag", "v1")
+	writeFiles(t, root, map[string]string{"doc.txt": "after the release\n"})
+	gittest.Run(t, root, "add", "doc.txt")
+	commit(root, "after")
+	gittest.Run(t, root, "tag", "-a", "-m", "annotated", "v2")
+	head := gittest.Run(t, root, "rev-parse", "HEAD")
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	gittest.Run(t, root, "clone", "-q", "--depth=1", "file://"+root, shallow)
+	for name, tc := range map[string]struct {
+		checkout string
+		count    string
+		tags     string
+	}{
+		"a whole history":      {checkout: root, count: "3", tags: "v1\nv2"},
+		"a shallow checkout's": {checkout: shallow, count: "2", tags: "v2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refs := gittest.Run(t, tc.checkout, "for-each-ref")
+			objects := gittest.Run(t, tc.checkout, "count-objects", "-v")
+			tree := NewTree(t.TempDir())
+			if err := tree.in(t.Context(), filepath.Join(tc.checkout, "p"), func(at, _ string) {
+				if got := gittest.Run(t, at, "rev-list", "--count", "HEAD"); got != tc.count {
+					t.Errorf("the copy's history is %s commits, want %s: the checkout's and the copy's own", got, tc.count)
+				}
+				if got := gittest.Run(t, at, "rev-parse", "HEAD^"); got != head {
+					t.Errorf("the copy's commit's parent is %s, want the checkout's last, %s", got, head)
+				}
+				if got := gittest.Run(t, at, "tag", "--merged", "HEAD"); got != tc.tags {
+					t.Errorf("the tags reachable from the copy's HEAD are %q, want the checkout's %q", got, tc.tags)
+				}
+				if got := gittest.Run(t, at, "show", "v2:doc.txt"); got != "after the release" {
+					t.Errorf("v2:doc.txt in the copy is %q, want the release's", got)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := gittest.Run(t, tc.checkout, "for-each-ref"); got != refs {
+				t.Errorf("the checkout's refs are\n%s\nafter the copy, not\n%s", got, refs)
+			}
+			if got := gittest.Run(t, tc.checkout, "count-objects", "-v"); got != objects {
+				t.Errorf("the checkout's objects are\n%s\nafter the copy, not\n%s", got, objects)
+			}
+		})
+	}
+}
+
 // A test that asks git what the module holds is answered in the copy as in the checkout: the copy
 // is a repository of its own with every file it holds staged, which no run's reset takes away or
 // names as written. Without one, a gate over the files git lists fails with nothing broken.
