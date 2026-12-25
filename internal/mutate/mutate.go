@@ -49,6 +49,13 @@ type Mutation struct {
 	Start int    // byte offsets into the file as it is on disk
 	End   int
 	With  string
+	// Pkg is the directory of the package the edit is built into, where File is not one of its
+	// Go files but a file it embeds, from a directory of its own maybe (PlanText); empty is
+	// File's directory (Package).
+	Pkg string
+	// Readers are, of an edit of a file its package embeds, the importers asked about it where
+	// its package's tests let it through (Readers); nil asks every importer of its package.
+	Readers []string
 	// Reason is the line the mutate-exempt reason over the edit starts on, where one is: only
 	// Exempted plans such an edit.
 	Reason int
@@ -69,10 +76,27 @@ func (m Mutation) String() string {
 	return fmt.Sprintf("%s:%d (%s): %s", m.File, m.Line, m.Func, m.What)
 }
 
+// Package is the directory of the package m is built into, whose tests are asked about it.
+func (m Mutation) Package() string {
+	return cmp.Or(m.Pkg, filepath.Dir(m.File))
+}
+
+// importersOf is the importers m is asked of where its package's tests let it through: its
+// Readers where it has them, else all, its package's.
+func (m Mutation) importersOf(all []string) []string {
+	if m.Readers != nil {
+		return m.Readers
+	}
+	return all
+}
+
 // Changed is the lines a diff against base touches, by file: the Go files that are not tests,
-// because a mutation of a test is a question about nothing.
-func Changed(ctx context.Context, base string) (map[string]map[int]bool, error) {
-	out, err := output("listing", exec.CommandContext(ctx, "git", "diff", "--unified=0", "--no-color", base, "--", "*.go"))
+// because a mutation of a test is a question about nothing, and the files of SQL that one of
+// text names (isText), each a path.Match pattern from the repository's root.
+func Changed(ctx context.Context, base string, text ...string) (map[string]map[int]bool, error) {
+	paths := append([]string{"*.go"}, text...)
+	kept := func(path string) bool { return asked(path) || isText(path, text) }
+	out, err := output("listing", exec.CommandContext(ctx, "git", append([]string{"diff", "--unified=0", "--no-color", base, "--"}, paths...)...))
 	if err != nil {
 		return nil, fmt.Errorf("reading the diff against %s: %w", base, err)
 	}
@@ -82,7 +106,7 @@ func Changed(ctx context.Context, base string) (map[string]map[int]bool, error) 
 		switch {
 		case strings.HasPrefix(line, "+++ b/"):
 			file = strings.TrimPrefix(line, "+++ b/")
-			if !asked(file) {
+			if !kept(file) {
 				file = ""
 			}
 		case strings.HasPrefix(line, "@@") && file != "":
@@ -100,12 +124,12 @@ func Changed(ctx context.Context, base string) (map[string]map[int]bool, error) 
 	}
 	// A file nothing has yet been committed of is not in a diff, and is all new code: locally
 	// that is most of what a change is before it becomes a commit.
-	untracked, err := output("listing", exec.CommandContext(ctx, "git", "ls-files", "--others", "--exclude-standard", "--", "*.go"))
+	untracked, err := output("listing", exec.CommandContext(ctx, "git", append([]string{"ls-files", "--others", "--exclude-standard", "--"}, paths...)...))
 	if err != nil {
 		return nil, fmt.Errorf("reading what is not committed yet: %w", err)
 	}
 	for path := range strings.FieldsSeq(string(untracked)) {
-		if !asked(path) {
+		if !kept(path) {
 			continue
 		}
 		lines, err := os.ReadFile(path)
@@ -997,7 +1021,7 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 	if err != nil {
 		return Answer{}, fmt.Errorf("mutate: the timeout %q: %w", a.Timeout, err)
 	}
-	dir := filepath.Dir(m.File)
+	dir := m.Package()
 	tests := hasTests(ctx, a.listed, dir)
 	if !tests && len(a.Importers) == 0 {
 		return Answer{Outcome: Untested}, nil

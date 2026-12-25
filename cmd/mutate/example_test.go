@@ -444,3 +444,59 @@ func abridged(out string) string {
 	slices.Sort(edits)
 	return strings.Join(slices.Concat(head, edits, tail), "\n")
 }
+
+// -text names the files of SQL a package embeds: their changed lines are broken and asked of the
+// package's importers that read them, a file it names that no package embeds is said and left,
+// and their mutate-exempt reasons are read by -stale-exempts and -exempts as Go's are.
+func TestTextBreaksTheSQLAPackageEmbeds(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the tests of a module of its own")
+	}
+	repo := t.TempDir()
+	gittest.Run(t, repo, "init", "-q")
+	write := func(name, source string) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(repo, name)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, name), []byte(source), 0o600))
+		gittest.Run(t, repo, "add", name)
+	}
+	write("go.mod", "module example.com/m\n\ngo 1.24\n")
+	write("schema/schema.go", "package schema\n\nimport \"embed\"\n\n//go:embed allow\nvar Allow embed.FS\n\nvar Name = \"schema\"\n")
+	// An importer that never names Allow, whose test fails whatever is broken: asked about an
+	// edit of what Allow embeds, it would fail the run.
+	write("reader/reader.go", "package reader\n\nimport \"example.com/m/schema\"\n\nvar _ = schema.Name\n")
+	write("reader/reader_test.go", "package reader\n\nimport \"testing\"\n\nfunc TestNever(t *testing.T) { t.Fatal(\"never passes\") }\n")
+	write("schema/allow/pending.txt", "drop column public.t.a\n")
+	write("migrate/migrate.go", "package migrate\n\nimport (\n\t\"io/fs\"\n\n\t\"example.com/m/schema\"\n)\n\n"+
+		"func Rule() string {\n\tb, _ := fs.ReadFile(schema.Allow, \"allow/pending.txt\")\n\treturn string(b)\n}\n")
+	write("migrate/migrate_test.go", "package migrate\n\nimport (\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestTheRule(t *testing.T) {\n"+
+		"\tif !strings.Contains(Rule(), \"fill column public.t.b b > 1\\n\") {\n\t\tt.Fatalf(\"the rule is %q\", Rule())\n\t}\n}\n")
+	gittest.Run(t, repo, "commit", "-qm", "base")
+	write("schema/allow/pending.txt", "drop column public.t.a\nfill column public.t.b b > 1\n")
+	write("schema/notes/todo.txt", "a = 1\n")
+
+	status, out, _ := mutateIn(t, repo, "-base", "HEAD")
+	assert.Equal(t, 0, status, "%s", out)
+	assert.Equal(t, "mutate: this change touches no Go file outside its tests; nothing to break.\n", out, "SQL was broken with no -text")
+
+	status, out, errOut := mutateIn(t, repo, "-base", "HEAD", "-text", "schema/*/*.txt")
+	assert.Equal(t, 0, status, "%s%s", out, errOut)
+	assert.Contains(t, out, "mutate: schema/notes/todo.txt is of -text, but no package embeds it: no test can be asked about it\n")
+	assert.Contains(t, out, "mutate: 2 mutation(s) planned across 2 file(s); running 2\n")
+	assert.Contains(t, out, "  refused   schema/allow/pending.txt:2 (fill column public.t.b): > becomes >= (by ./migrate: TestTheRule)\n")
+	assert.Contains(t, out, "mutate: 2 refused, 0 survived, 0 did not build, 0 in packages with no tests\n")
+
+	gittest.Run(t, repo, "commit", "-qm", "the fill")
+	status, out, _ = mutateIn(t, repo, "-base", "HEAD", "-text", "schema/*/*.txt")
+	assert.Equal(t, 0, status, "%s", out)
+	assert.Equal(t, "mutate: this change touches no Go file outside its tests, nor SQL -text names; nothing to break.\n", out)
+
+	write("schema/allow/pending.txt", "drop column public.t.a\n# mutate-exempt: no test reads the bound\nfill column public.t.b b > 1\n# mutate-exempt: over nothing\n")
+	status, out, _ = mutateIn(t, repo, "-stale-exempts", "-text", "schema/allow/*.txt")
+	assert.Equal(t, 1, status, "%s", out)
+	assert.True(t, strings.HasPrefix(out, "  schema/allow/pending.txt:4\n\n1 mutate-exempt reason(s) above cover no edit"), "%s", out)
+
+	status, out, errOut = mutateIn(t, repo, "-exempts", "-text", "schema/*/*.txt")
+	assert.Equal(t, 1, status, "%s%s", out, errOut)
+	assert.Contains(t, out, "mutate: schema/notes/todo.txt is of -text, but no package embeds it: no test can be asked about it\n")
+	assert.True(t, strings.HasSuffix(out, "a test refused every one. Remove it:\n  schema/allow/pending.txt:2: 1 becomes 2; > becomes >=\n"), "%s", out)
+}

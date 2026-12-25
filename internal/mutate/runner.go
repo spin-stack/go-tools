@@ -155,7 +155,7 @@ func (t *Tally) count(m Mutation, a Answer, w io.Writer) {
 		_, _ = fmt.Fprintf(w, "  no edit   %s (does not build)\n", m)
 	case Untested:
 		t.Untested++
-		t.UntestedPackages[filepath.Dir(m.File)] = true
+		t.UntestedPackages[m.Package()] = true
 	case Survived:
 		t.Survived = append(t.Survived, m)
 		_, _ = fmt.Fprintf(w, "  SURVIVED  %s\n", m)
@@ -181,7 +181,7 @@ func byPackage(chosen []Mutation) (map[string][]Mutation, []string) {
 	byDir := map[string][]Mutation{}
 	var dirs []string
 	for _, m := range chosen {
-		dir := filepath.Dir(m.File)
+		dir := m.Package()
 		if byDir[dir] == nil {
 			dirs = append(dirs, dir)
 		}
@@ -381,7 +381,7 @@ func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
 			// Run takes a slot for each run of tests it starts: holding one here while it waited
 			// for another, for an importer, would let edits alone hold every slot and wait for ever.
 			answer, err := runAlone(ctx, m, filepath.Join(p.work, "alone-"+strconv.Itoa(i)),
-				Asked{Timeout: p.timeout, Unbroken: p.unbroken, Importers: p.importers, slots: p.slots, baselines: p.baselines, listed: p.listed}, c, p.out)
+				Asked{Timeout: p.timeout, Unbroken: p.unbroken, Importers: m.importersOf(p.importers), slots: p.slots, baselines: p.baselines, listed: p.listed}, c, p.out)
 			p.results <- stopped(ctx, result{m: m, answer: answer, err: err})
 		})
 	}
@@ -618,7 +618,7 @@ func Shard(all []Mutation, i, n int) []Mutation {
 	}
 	size := map[string]int{}
 	for _, m := range all {
-		size[filepath.Dir(m.File)]++
+		size[m.Package()]++
 	}
 	perShare := (len(all) + n - 1) / n
 	quarter := max(1, perShare/4)
@@ -626,7 +626,7 @@ func Shard(all []Mutation, i, n int) []Mutation {
 	seen := map[string]int{}
 	count := map[piece]int{}
 	for k, m := range all {
-		p := piece{pkg: filepath.Dir(m.File)}
+		p := piece{pkg: m.Package()}
 		if size[p.pkg] > perShare {
 			p.at = seen[p.pkg] / quarter
 		}

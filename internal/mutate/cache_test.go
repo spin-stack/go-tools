@@ -149,3 +149,52 @@ func cachedRun(t *testing.T, m mutate.Mutation) func() (fresh, known []mutate.Mu
 		return fresh, known
 	}
 }
+
+// An edit of one file a package embeds is not an edit of another of the same name in another of
+// its directories: the same bytes changed at the same place in each are two questions, and a
+// refusal of the first answers nothing of the second.
+func TestARefusalOfAnEmbeddedFileIsNotOneOfAnotherOfItsName(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the tests of a module of its own")
+	}
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod":                   "module example.com/m\n\ngo 1.24\n",
+		"schema/schema.go":         "package schema\n\nimport \"embed\"\n\n//go:embed allow carry\nvar Files embed.FS\n",
+		"schema/allow/pending.txt": "a = 1\n",
+		"schema/carry/pending.txt": "a = 1\n",
+		"schema/schema_test.go": "package schema\n\nimport (\n\t\"io/fs\"\n\t\"testing\"\n)\n\nfunc TestBoth(t *testing.T) {\n" +
+			"\tfor _, f := range []string{\"allow/pending.txt\", \"carry/pending.txt\"} {\n" +
+			"\t\tif b, _ := fs.ReadFile(Files, f); string(b) != \"a = 1\\n\" {\n\t\t\tt.Fatalf(\"%s is %q\", f, b)\n\t\t}\n\t}\n}\n",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(body), 0o600))
+	}
+	t.Chdir(root)
+	edit := func(file string, id int) mutate.Mutation {
+		planned, err := mutate.PlanText(file, "schema", nil)
+		require.NoError(t, err)
+		require.NotEmpty(t, planned)
+		planned[0].ID = id
+		return planned[0]
+	}
+	allow, carry := edit("schema/allow/pending.txt", 1), edit("schema/carry/pending.txt", 2)
+	require.Equal(t, allow.With, carry.With)
+
+	store := t.TempDir()
+	c, err := mutate.OpenCache(store)
+	require.NoError(t, err)
+	fresh, _, err := c.Known(t.Context(), []mutate.Mutation{allow}, nil)
+	require.NoError(t, err)
+	tally, err := mutate.RunAll(t.Context(), fresh, nil, "2m", 1, io.Discard)
+	require.NoError(t, err)
+	require.Len(t, tally.Refused, 1, "the package's test did not refuse the edit of allow/pending.txt")
+	require.NoError(t, c.Keep(tally.Refused))
+
+	c, err = mutate.OpenCache(store)
+	require.NoError(t, err)
+	fresh, known, err := c.Known(t.Context(), []mutate.Mutation{carry}, nil)
+	require.NoError(t, err)
+	assert.Len(t, fresh, 1, "an edit of carry/pending.txt was answered by the refusal of the same edit of allow/pending.txt")
+	assert.Empty(t, known)
+}

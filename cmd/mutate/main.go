@@ -19,6 +19,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -51,9 +52,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// reads from outside its package (mutate.Cache says why).
 	shardOf := fs.String("shard", "", "i/n: ask only the i-th of n shares of the edits, each share whole packages of about the same count of edits; empty for all")
 	cacheDir := fs.String("cache", "", "a directory keeping the edits refused, except those stopped for their time, so a run over the same code asks only about the rest; empty for none")
+	textOf := fs.String("text", "", "comma-separated path.Match patterns, from the repository's root, of the files a package embeds that are SQL: their changed lines are broken too; empty for none")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	text := patterns(*textOf)
 	shard, shards, err := parseShard(*shardOf)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
@@ -61,7 +64,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *staleOnly {
-		return reportStale(ctx, stdout, stderr)
+		return reportStale(ctx, text, stdout, stderr)
 	}
 	failed := func(err error) int {
 		_, _ = fmt.Fprintln(stderr, err)
@@ -71,7 +74,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	planned, files, err := asked(ctx, *base, *exemptOnly, stdout)
+	planned, files, err := asked(ctx, *base, *exemptOnly, text, stdout)
 	if err != nil {
 		return failed(err)
 	}
@@ -96,6 +99,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return failed(err)
 	}
+	readBy(chosen, importers)
 
 	cache, chosen, known, err := fromCache(ctx, *cacheDir, chosen, importers, stdout)
 	if err != nil {
@@ -136,6 +140,29 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		"run can reach (root, KVM, a cloud account), `mutate-lane: <TestName>` in its doc comment, naming "+
 		"the lane's test that holds it.")
 	return 1
+}
+
+// patterns is the -text flag's patterns: none where it is empty.
+func patterns(flag string) []string {
+	if flag == "" {
+		return nil
+	}
+	return strings.Split(flag, ",")
+}
+
+// readBy bounds the tests each edit of a file a package embeds is asked of to the importers
+// that can read that file (mutate.Readers), found once a file.
+func readBy(chosen []mutate.Mutation, importers map[string][]string) {
+	readers := map[string][]string{}
+	for i, m := range chosen {
+		if m.Pkg == "" {
+			continue
+		}
+		if _, ok := readers[m.File]; !ok {
+			readers[m.File] = mutate.Readers(m.Pkg, m.File, importers[m.Pkg])
+		}
+		chosen[i].Readers = readers[m.File]
+	}
 }
 
 // reportCounts says how many edits each outcome had, and the packages that had no tests.
@@ -220,33 +247,70 @@ func reportCosts(stdout io.Writer, took time.Duration) {
 }
 
 // plan is every edit of the changed lines, and the changed files in order.
-func plan(changed map[string]map[int]bool) ([]mutate.Mutation, []string, error) {
-	var planned []mutate.Mutation
+func plan(ctx context.Context, changed map[string]map[int]bool, stdout io.Writer) ([]mutate.Mutation, []string, error) {
 	files := slices.Sorted(maps.Keys(changed))
+	var present []string
 	for _, file := range files {
-		if _, err := os.Stat(file); err != nil {
-			continue // deleted by the change
+		if _, err := os.Stat(file); err == nil { // a file the change deleted has nothing to break
+			present = append(present, file)
 		}
-		of, err := mutate.Plan(file, changed[file])
-		if err != nil {
-			return nil, nil, err
-		}
-		planned = append(planned, of...)
 	}
-	return planned, files, nil
+	planned, err := editsOf(ctx, present, stdout,
+		func(file string) ([]mutate.Mutation, error) { return mutate.Plan(file, changed[file]) },
+		func(file, pkg string) ([]mutate.Mutation, error) { return mutate.PlanText(file, pkg, changed[file]) })
+	return planned, files, err
+}
+
+// editsOf is the edits of files: ofGo's of the Go, and ofText's of the SQL, with the directory
+// of the package that embeds it. SQL no package embeds is said to stdout and has none: no build
+// has it in, so no test can be asked about it.
+func editsOf(ctx context.Context, files []string, stdout io.Writer,
+	ofGo func(file string) ([]mutate.Mutation, error), ofText func(file, pkg string) ([]mutate.Mutation, error),
+) ([]mutate.Mutation, error) {
+	embedders := sync.OnceValues(func() (map[string]string, error) { return mutate.Embedded(ctx) })
+	var planned []mutate.Mutation
+	for _, file := range files {
+		if strings.HasSuffix(file, ".go") {
+			edits, err := ofGo(file)
+			if err != nil {
+				return nil, err
+			}
+			planned = append(planned, edits...)
+			continue
+		}
+		embedded, err := embedders()
+		if err != nil {
+			return nil, err
+		}
+		pkg, ok := embedded[file]
+		if !ok {
+			_, _ = fmt.Fprintf(stdout, "mutate: %s is of -text, but no package embeds it: no test can be asked about it\n", file)
+			continue
+		}
+		edits, err := ofText(file, pkg)
+		if err != nil {
+			return nil, err
+		}
+		planned = append(planned, edits...)
+	}
+	return planned, nil
 }
 
 // reportStale lists every reason over nothing this tool breaks, in the tracked Go that is not a
-// test, and answers the exit status: 0 when there is none.
-func reportStale(ctx context.Context, stdout, stderr io.Writer) int {
-	files, err := tracked(ctx)
+// test and the tracked SQL text names, and answers the exit status: 0 when there is none.
+func reportStale(ctx context.Context, text []string, stdout, stderr io.Writer) int {
+	files, err := tracked(ctx, text)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 	stale := 0
 	for _, file := range files {
-		lines, err := mutate.StaleExempts(file)
+		staleIn := mutate.StaleExempts
+		if !strings.HasSuffix(file, ".go") {
+			staleIn = mutate.StaleTextExempts
+		}
+		lines, err := staleIn(file)
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 2
@@ -265,26 +329,32 @@ func reportStale(ctx context.Context, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// tracked is the Go in git that is not a test: what the reasons of the tree are written in.
-func tracked(ctx context.Context) ([]string, error) {
+// tracked is the Go in git that is not a test, and the SQL in git that one of text names: what
+// the reasons of the tree are written in.
+func tracked(ctx context.Context, text []string) ([]string, error) {
 	out, err := exec.CommandContext(ctx, "git", "ls-files", "*.go", ":!:*_test.go").Output()
 	if err != nil {
 		return nil, fmt.Errorf("mutate: listing the tree: %w", err)
 	}
-	return strings.Fields(string(out)), nil
+	files := strings.Fields(string(out))
+	if len(text) == 0 {
+		return files, nil
+	}
+	out, err = exec.CommandContext(ctx, "git", append([]string{"ls-files", "--"}, text...)...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("mutate: listing the tree: %w", err)
+	}
+	for _, file := range strings.Fields(string(out)) {
+		if !strings.HasSuffix(file, ".go") {
+			files = append(files, file)
+		}
+	}
+	return files, nil
 }
 
 // exempted is every edit a mutate-exempt reason in files covers.
-func exempted(files []string) ([]mutate.Mutation, error) {
-	var planned []mutate.Mutation
-	for _, file := range files {
-		of, err := mutate.Exempted(file)
-		if err != nil {
-			return nil, err
-		}
-		planned = append(planned, of...)
-	}
-	return planned, nil
+func exempted(ctx context.Context, files []string, stdout io.Writer) ([]mutate.Mutation, error) {
+	return editsOf(ctx, files, stdout, mutate.Exempted, mutate.ExemptedText)
 }
 
 // reportExempted names each reason whose every edit a test refused - the reason says no test can
@@ -325,13 +395,13 @@ func reportExempted(stdout io.Writer, t mutate.Tally, known []mutate.Mutation) i
 // asked is what a run puts to the tests, and the files it read: with exemptOnly the edits the
 // tree's mutate-exempt reasons cover, otherwise those of the change against base. With none, it
 // has said why.
-func asked(ctx context.Context, base string, exemptOnly bool, stdout io.Writer) ([]mutate.Mutation, []string, error) {
+func asked(ctx context.Context, base string, exemptOnly bool, text []string, stdout io.Writer) ([]mutate.Mutation, []string, error) {
 	if exemptOnly {
-		files, err := tracked(ctx)
+		files, err := tracked(ctx, text)
 		if err != nil {
 			return nil, nil, err
 		}
-		planned, err := exempted(files)
+		planned, err := exempted(ctx, files, stdout)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -340,15 +410,19 @@ func asked(ctx context.Context, base string, exemptOnly bool, stdout io.Writer) 
 		}
 		return planned, files, nil
 	}
-	changed, err := mutate.Changed(ctx, base)
+	changed, err := mutate.Changed(ctx, base, text...)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(changed) == 0 {
-		_, _ = fmt.Fprintf(stdout, "mutate: this change touches no Go file outside its tests; nothing to break.\n")
+		nor := ""
+		if len(text) > 0 {
+			nor = ", nor SQL -text names"
+		}
+		_, _ = fmt.Fprintf(stdout, "mutate: this change touches no Go file outside its tests%s; nothing to break.\n", nor)
 		return nil, nil, nil
 	}
-	planned, files, err := plan(changed)
+	planned, files, err := plan(ctx, changed, stdout)
 	if err != nil {
 		return nil, nil, err
 	}

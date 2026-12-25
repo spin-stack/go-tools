@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -149,16 +150,31 @@ var (
 
 // modulePath is the import path of the module this runs in, "" outside one.
 var modulePath = sync.OnceValue(func() string {
-	root, err := moduleRoot(".")
+	_, module := importPath(".")
+	return module
+})
+
+// importPath is the import path of the package in dir, and of its module: "" outside one.
+func importPath(dir string) (pkg, module string) {
+	root, err := moduleRoot(dir)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	gomod, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	return modfile.ModulePath(gomod)
-})
+	module = modfile.ModulePath(gomod)
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", ""
+	}
+	rel, err := filepath.Rel(root, abs)
+	if err != nil {
+		return "", ""
+	}
+	return pathpkg.Join(module, filepath.ToSlash(rel)), module
+}
 
 // packageOf is how the report names a package: its directory from its module's root, whether it
 // was asked by a directory, relative or not, or named by go test by its import path.

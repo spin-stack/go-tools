@@ -112,6 +112,35 @@ It also leaves out files the machine running it does not build: a `//go:build js
 program, or a file named `_windows.go` on Linux. No test that runs there compiles them, so none
 could refuse an edit.
 
+### SQL a package embeds
+
+SQL in a file a package embeds (`//go:embed`) is code its tests run, just as its Go is: a
+migration's statements, or the expression an upgrade fills a column with. `-text` names those
+files, as comma-separated patterns from the repository's root (`path.Match`, so `*` stops at a
+`/`), and `mutate` edits their changed lines too:
+
+| edit | example |
+|---|---|
+| a comparison moved | `=` becomes `<>`, `<>` and `!=` become `=`, `<` becomes `<=`, `>=` becomes `>` |
+| a connective swapped | `AND` becomes `OR`, `OR` becomes `AND` |
+| a NOT dropped | `IS NOT NULL` becomes `IS NULL` |
+| a truth value swapped | `TRUE` becomes `FALSE` |
+| a searched `CASE`'s condition negated | `WHEN holds` becomes `WHEN NOT holds` |
+| an integer moved by one | `3` becomes `4` |
+
+Strings, quoted names, dollar-quoted strings and comments are left alone, and so are lines that
+start with `#` or `//`. The body of a `DO` block is code, and is edited like the rest of the file.
+A `SET`'s `=` is an assignment and a `BETWEEN`'s `AND` is a bound, so neither is edited. Neither is
+anything in a `CREATE` or an `ALTER`: that is the schema's shape, which its own plan checks. Neither
+is the `1` an `EXISTS` selects, since nothing reads it. A `# mutate-exempt: <reason>` or
+`-- mutate-exempt: <reason>` covers its own lines and the line under them, as it does in Go.
+
+Each edit is built into the package that embeds the file, through an overlay, and asked of that
+package's tests. When they let it through, it goes to the importers that can read the file: those
+that name the exported variable it is embedded in, when the package itself reads that variable
+nowhere. Otherwise, every importer is asked. A file `-text` names that no package embeds is
+reported and skipped.
+
 ## How a run stays fast
 
 Mutation testing has a reputation for being slow, because the naive approach builds and tests the
@@ -193,6 +222,7 @@ cache that keeps a pull request's refused edits for its next run.
 | `-stale-exempts` | | report and fail on `mutate-exempt` reasons over nothing |
 | `-exempts` | | ask the tests about every edit a `mutate-exempt` reason covers, and fail on one they refuse |
 | `-shard` | none | `i/n`: ask only the i-th of n shares of the edits, about the same size, so n machines split one run: a package stays in one share unless it holds more than one, and is then dealt in pieces of a quarter of a share |
+| `-text` | none | comma-separated patterns, from the repository's root, of the files a package embeds that are SQL: their changed lines are edited too ([SQL a package embeds](#sql-a-package-embeds)) |
 
 It exits 0 when every tested edit was refused and 1 when one survived. It exits 2 if it could
 not complete the run, a baseline failed, or any edit was inconclusive. It still reports any
