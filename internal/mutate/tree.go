@@ -260,38 +260,93 @@ func copyModule(ctx context.Context, src, dst string) (_ *treeCopy, err error) {
 }
 
 // copyRepository makes dst a repository of every file it holds, committed as of src's last commit
-// when src has one. What git said is in the error: an exit status alone names no cause.
+// when src has one, and on top of it: the copy's history is the checkout's, and so are its tags.
+// Their objects are read where the checkout keeps them (objects/info/alternates), which no git in
+// the copy writes to, and a shallow checkout's boundary comes with them. A test that asks for a
+// release reachable from HEAD - spin's upgrade test reads the newest one's schema at its tag -
+// skipped in a copy of one commit with no tags, and every edit only it would refuse went through
+// (go-tools#239). The objects are shared before the files are staged, so a file the checkout has
+// committed is not written again. What git said is in the error: an exit status alone names no
+// cause.
 func copyRepository(ctx context.Context, src, dst string) error {
 	var env []string
-	git := func(args ...string) error {
+	git := func(dir, stdin string, args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = dst
+		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), env...)
-		_, err := output("listing", cmd)
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := output("listing", cmd)
 		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-			return fmt.Errorf("git %s in the copy: %w: %s", strings.Join(args, " "), err, bytes.TrimSpace(exit.Stderr))
+			return "", fmt.Errorf("git %s in %s: %w: %s", strings.Join(args, " "), dir, err, bytes.TrimSpace(exit.Stderr))
 		}
 		if err != nil {
-			return fmt.Errorf("git %s in the copy: %w", strings.Join(args, " "), err)
+			return "", fmt.Errorf("git %s in %s: %w", strings.Join(args, " "), dir, err)
 		}
-		return nil
+		return strings.TrimSpace(string(out)), nil
 	}
-	if err := git("init", "-q"); err != nil {
+	if _, err := git(dst, "", "init", "-q"); err != nil {
 		return err
 	}
-	if err := git("add", "-A"); err != nil {
+	if err := shareHistory(src, dst, git); err != nil {
 		return err
 	}
-	when := exec.CommandContext(ctx, "git", "log", "-1", "--format=%aI%n%cI")
-	when.Dir = src
-	if date, err := output("listing", when); err == nil {
-		author, committer, _ := strings.Cut(strings.TrimSpace(string(date)), "\n")
+	if _, err := git(dst, "", "add", "-A"); err != nil {
+		return err
+	}
+	if last, err := git(src, "", "log", "-1", "--format=%H%n%aI%n%cI"); err == nil {
+		head, dates, _ := strings.Cut(last, "\n")
+		author, committer, _ := strings.Cut(dates, "\n")
+		if _, err := git(dst, "", "update-ref", "HEAD", head); err != nil {
+			return err
+		}
 		env = []string{"GIT_AUTHOR_DATE=" + author, "GIT_COMMITTER_DATE=" + committer}
-		return git("-c", "user.name=mutate", "-c", "user.email=mutate@localhost", "-c", "commit.gpgsign=false",
+		_, err := git(dst, "", "-c", "user.name=mutate", "-c", "user.email=mutate@localhost", "-c", "commit.gpgsign=false",
 			"commit", "-q", "--no-verify", "--allow-empty", "-m", "the module as mutate copied it")
+		return err
 	}
 	// A checkout with no commit yet: the copy has none either.
 	return nil
+}
+
+// shareHistory points dst's repository at src's objects, its shallow boundary and its tags.
+func shareHistory(src, dst string, git func(dir, stdin string, args ...string) (string, error)) error {
+	path := func(dir, name string) (string, error) {
+		return git(dir, "", "rev-parse", "--path-format=absolute", "--git-path", name)
+	}
+	objects, err := path(src, "objects")
+	if err != nil {
+		return err
+	}
+	alternates, err := path(dst, "objects/info/alternates")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(alternates, []byte(objects+"\n"), 0o600); err != nil {
+		return err
+	}
+	shallow, err := path(src, "shallow")
+	if err != nil {
+		return err
+	}
+	// A checkout that is not shallow has no such file, and the copy is not either.
+	if boundary, err := os.ReadFile(shallow); err == nil {
+		to, err := path(dst, "shallow")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(to, boundary, 0o600); err != nil {
+			return err
+		}
+	}
+	tags, err := git(src, "", "for-each-ref", "--format=create %(refname) %(objectname)", "refs/tags")
+	if err != nil {
+		return err
+	}
+	if tags == "" {
+		return nil
+	}
+	_, err = git(dst, tags+"\n", "update-ref", "--stdin")
+	return err
 }
 
 // moduleFiles is what of the module under root is copied, by its path from root: what git
