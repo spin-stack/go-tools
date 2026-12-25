@@ -112,7 +112,7 @@ func (c *Cache) key(ctx context.Context, m Mutation, importers []string) (string
 	_, _ = fmt.Fprintf(h, "edit %s %d %d %q\n", filepath.ToSlash(file), m.Start, m.End, m.With)
 	_, _ = fmt.Fprintf(h, "tool %s\nmodule %s\n", toolVersion(), g.digest)
 	for _, d := range g.closure(roots) {
-		digest, err := c.dirDigest(d)
+		digest, err := c.dirDigest(d, g.embeds[d])
 		if err != nil {
 			return "", err
 		}
@@ -135,8 +135,9 @@ func toolVersion() string {
 	return bi.Main.Path + "@" + bi.Main.Version + " " + bi.Main.Sum // mutate-exempt: a test binary's main module is the test's, whose version is the same from run to run
 }
 
-// dirDigest is the files directly in dir, and everything under its testdata, by name and content.
-func (c *Cache) dirDigest(dir string) (string, error) {
+// dirDigest is the files directly in dir, everything under its testdata, and embeds, the files its
+// package's code and tests embed from wherever under dir they are, by name and content.
+func (c *Cache) dirDigest(dir string, embeds []string) (string, error) {
 	digest, ok := c.digests[dir]
 	if ok {
 		return digest, nil
@@ -166,6 +167,11 @@ func (c *Cache) dirDigest(dir string) (string, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("mutate: the cache: %w", err)
 	}
+	for _, name := range embeds {
+		if err := hashFile(h, dir, filepath.Join(dir, name)); err != nil {
+			return "", err
+		}
+	}
 	digest = hex.EncodeToString(h.Sum(nil))
 	c.digests[dir] = digest
 	return digest, nil
@@ -186,10 +192,11 @@ func hashFile(h interface{ Write([]byte) (int, error) }, dir, path string) error
 }
 
 // moduleGraph is a module's packages, each by its directory, with the directories of the
-// packages of this module it imports and those its tests import.
+// packages of this module it imports and those its tests import, and the files it and its tests
+// embed, from its directory.
 type moduleGraph struct {
-	root, digest      string
-	imports, testDeps map[string][]string
+	root, digest              string
+	imports, testDeps, embeds map[string][]string
 }
 
 // module is the graph of the module dir is in, listed once.
@@ -214,23 +221,35 @@ func (c *Cache) module(ctx context.Context, dir string) (*moduleGraph, error) {
 
 func listModule(ctx context.Context, root string) (*moduleGraph, error) {
 	// -e for the reason Importers has it: a package that does not build still names its imports.
-	list := exec.CommandContext(ctx, "go", "list", "-e", "-f",
-		"{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}\t{{join .TestImports \" \"}} {{join .XTestImports \" \"}}", "./...")
+	// -test because only then does go list find the files a package's tests embed; it lists each
+	// package's test binary and the package as its tests build it as well, which are left out.
+	list := exec.CommandContext(ctx, "go", "list", "-e", "-test", "-f",
+		"{{.ImportPath}}\t{{.ForTest}}\t{{.Dir}}\t{{join .Imports \" \"}}\t{{join .TestImports \" \"}} {{join .XTestImports \" \"}}"+
+			"\t{{join .EmbedFiles \"\\x00\"}}{{\"\\x00\"}}{{join .TestEmbedFiles \"\\x00\"}}{{\"\\x00\"}}{{join .XTestEmbedFiles \"\\x00\"}}", "./...")
 	list.Dir = root
 	out, err := output("listing", list)
 	if err != nil {
 		return nil, fmt.Errorf("mutate: the cache: listing %s: %w", root, err)
 	}
 	dirOf := map[string]string{}
-	type row struct{ dir, imports, tests string }
+	type row struct {
+		dir, imports, tests string
+		embeds              []string
+	}
 	var rows []row
+	listed := map[string]bool{}
 	for line := range strings.SplitSeq(string(out), "\n") {
 		fields := strings.Split(line, "\t")
-		if len(fields) != 4 {
+		// A package as its tests build it names the package it is for; a test binary is in the
+		// directory of the package it tests, which go list names before it.
+		if len(fields) != 6 || fields[1] != "" || listed[fields[2]] {
 			continue
 		}
-		dirOf[fields[0]] = fields[1]
-		rows = append(rows, row{fields[1], fields[2], fields[3]})
+		listed[fields[2]] = true
+		dirOf[fields[0]] = fields[2]
+		// A name a package embeds holds no NUL, which is what the listing puts between them.
+		embeds := slices.DeleteFunc(strings.Split(fields[5], "\x00"), func(name string) bool { return name == "" })
+		rows = append(rows, row{fields[2], fields[3], fields[4], embeds})
 	}
 	local := func(paths string) []string {
 		var dirs []string
@@ -241,10 +260,11 @@ func listModule(ctx context.Context, root string) (*moduleGraph, error) {
 		}
 		return dirs
 	}
-	g := &moduleGraph{root: root, imports: map[string][]string{}, testDeps: map[string][]string{}}
+	g := &moduleGraph{root: root, imports: map[string][]string{}, testDeps: map[string][]string{}, embeds: map[string][]string{}}
 	for _, r := range rows {
 		g.imports[r.dir] = local(r.imports)
 		g.testDeps[r.dir] = local(r.tests)
+		g.embeds[r.dir] = r.embeds
 	}
 	h := sha256.New()
 	for _, name := range []string{"go.mod", "go.sum"} {
