@@ -95,6 +95,36 @@ func TestARefusalIsKeptForThePackagesItsTestsAreBuiltFrom(t *testing.T) {
 	assert.Empty(t, known)
 }
 
+// A file the package's code or its tests embed from a directory of its own is what they are
+// built from as much as its Go: a schema's SQL, a test's golden output. Changed, it can change
+// what the tests answer, and a refusal of the code before is not one of the code after.
+func TestARefusalIsKeptForTheFilesItsPackageEmbeds(t *testing.T) {
+	dir := refuses(t)
+	for name, body := range map[string]string{
+		"embed.go":        "package refuses\n\nimport _ \"embed\"\n\n//go:embed data/limit.txt\nvar limit string\n",
+		"embed_test.go":   "package refuses\n\nimport _ \"embed\"\n\n//go:embed golden/want.txt\nvar want string\n",
+		"data/limit.txt":  "4\n",
+		"golden/want.txt": "4\n",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+	}
+	lookup := cachedRun(t, doubling(t, dir))
+
+	fresh, _ := lookup()
+	require.Len(t, fresh, 1)
+	fresh, known := lookup()
+	require.Empty(t, fresh, "an edit refused of this code was asked again")
+	require.Len(t, known, 1)
+
+	for _, embedded := range []string{"data/limit.txt", "golden/want.txt"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, embedded), []byte("5\n"), 0o600))
+		fresh, known = lookup()
+		assert.Len(t, fresh, 1, "a refusal was kept after %s, which the package embeds, changed", embedded)
+		assert.Empty(t, known)
+	}
+}
+
 // cachedRun is a run over m with a cache that outlives it, as a gate run again keeps one: each
 // call opens the cache anew, so nothing is remembered but what is on disk, asks the tests about m
 // when the cache does not answer, and says which it was - nil, nil when the tests let m through.
