@@ -49,7 +49,7 @@ func OpenCache(dir string) (*Cache, error) {
 // refused already. importers is Importers'.
 func (c *Cache) Known(ctx context.Context, chosen []Mutation, importers map[string][]string) (fresh, refused []Mutation, err error) {
 	for _, m := range chosen {
-		key, err := c.key(ctx, m, importers[filepath.ToSlash(filepath.Dir(m.File))])
+		key, err := c.key(ctx, m, m.importersOf(importers[filepath.ToSlash(m.Package())]))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -87,8 +87,12 @@ func (c *Cache) path(key string) string {
 
 // key is m's, whose package's importers are importers (directories, as Importers names them).
 func (c *Cache) key(ctx context.Context, m Mutation, importers []string) (string, error) {
-	dir, err := filepath.Abs(filepath.Dir(m.File))
+	dir, err := filepath.Abs(m.Package())
 	if err != nil {
+		return "", err
+	}
+	edited, err := filepath.Abs(m.File)
+	if err != nil { // mutate-exempt: Abs fails only when the working directory is gone, and dir's Abs above would first
 		return "", err
 	}
 	g, err := c.module(ctx, dir)
@@ -104,7 +108,7 @@ func (c *Cache) key(ctx context.Context, m Mutation, importers []string) (string
 		roots = append(roots, abs)
 	}
 	h := sha256.New()
-	file, err := filepath.Rel(g.root, filepath.Join(dir, filepath.Base(m.File)))
+	file, err := filepath.Rel(g.root, edited)
 	if err != nil {
 		return "", err
 	}
