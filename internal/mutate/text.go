@@ -159,20 +159,22 @@ type textReason struct{ from, to int }
 
 // textReasons is every mutate-exempt reason in source, a file of SQL.
 func textReasons(source string) []textReason {
-	var out []textReason
-	block, marked := 0, false
-	end := func(line int) {
-		if block != 0 && marked {
-			out = append(out, textReason{block, line - 1})
+	var (
+		out         []textReason
+		block, last int // the first and the last line of the comment lines this is in, 0 for none
+		marked      bool
+	)
+	end := func() {
+		if marked {
+			out = append(out, textReason{block, last})
 		}
 		block, marked = 0, false
 	}
-	lines := strings.Split(source, "\n")
-	for i, line := range lines {
+	for i, line := range strings.Split(source, "\n") {
 		n := i + 1
 		text, whole := commentOf(line)
 		if !whole {
-			end(n)
+			end()
 			if strings.HasPrefix(text, "mutate-exempt:") {
 				out = append(out, textReason{n, n})
 			}
@@ -181,9 +183,10 @@ func textReasons(source string) []textReason {
 		if block == 0 {
 			block = n
 		}
+		last = n
 		marked = marked || strings.HasPrefix(text, "mutate-exempt:")
 	}
-	end(len(lines) + 1)
+	end()
 	return out
 }
 
@@ -252,47 +255,52 @@ func sqlTokens(source string) []sqlToken {
 	var (
 		out  []sqlToken
 		body string // the tag of the DO whose body this is in
+		prev string // the token before, not a space
 	)
 	line, start := 1, true
 	for i := 0; i < len(source); {
 		rest := source[i:]
-		// The last group takes any one character, so one group always matches.
-		m := sqlLexeme.FindStringSubmatchIndex(rest)
-		group := 0
-		for m[2+2*group] < 0 {
-			group++
-		}
-		kind, n := lexemeKinds[group], m[1]
+		// Each group matches one character at least, and the last any one, so the first
+		// group that is not empty is the one that matched.
+		groups := sqlLexeme.FindStringSubmatch(rest)
+		group := slices.IndexFunc(groups[1:], func(g string) bool { return g != "" })
+		kind, n := lexemeKinds[group], len(groups[0])
 		switch {
 		case start && (strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, "//")):
-			kind, n = tokComment, len(rest)
-			if end := strings.IndexByte(rest, '\n'); end >= 0 {
-				n = end
-			}
+			comment, _, _ := strings.Cut(rest, "\n")
+			kind, n = tokComment, len(comment)
 		case kind == tokOperator:
 			n = len(operatorOf(rest[:n]))
-		case kind == tokTag && rest[:n] == body:
-			kind, body = tokPunct, ""
-		case kind == tokTag && len(out) > 0 && strings.EqualFold(out[len(out)-1].text, "do"):
-			kind, body = tokPunct, rest[:n]
 		case kind == tokTag:
-			kind = tokQuoted
-			if end := strings.Index(rest[n:], rest[:n]); end >= 0 {
-				n += end + n
-			} else {
-				n = len(rest)
-			}
+			kind, n, body = tagged(rest, n, body, prev)
 		}
 		if kind == tokSpace {
 			start = start || strings.Contains(rest[:n], "\n")
 		} else {
 			out = append(out, sqlToken{text: rest[:n], at: i, line: line, kind: kind})
-			start = false
+			start, prev = false, rest[:n]
 		}
 		line += strings.Count(rest[:n], "\n")
 		i += n
 	}
 	return out
+}
+
+// tagged is what the dollar quote's tag that rest starts with, n bytes long, is, with the DO's body
+// this is in after it: the end of that body, the start of one where it follows a DO, and otherwise
+// a string up to the tag again, or to the end.
+func tagged(rest string, n int, body, prev string) (tokKind, int, string) {
+	tag := rest[:n]
+	switch {
+	case tag == body:
+		return tokPunct, n, ""
+	case strings.EqualFold(prev, "do"):
+		return tokPunct, n, tag
+	}
+	if end := strings.Index(rest[n:], tag); end >= 0 {
+		return tokQuoted, n + end + n, body
+	}
+	return tokQuoted, len(rest), body
 }
 
 // operatorOf is the operator op starts with, op a run of the characters operators are made of,
@@ -331,24 +339,26 @@ var comparisons = map[string]string{
 // the schema's shape and its plan's to hold, not a decision; nor the 1 an EXISTS selects, which
 // nothing reads.
 func sqlEdits(source string) []textEdit {
-	e := sqlEditor{source: source, setAt: -1, between: map[int]int{}}
+	e := sqlEditor{source: source, assigning: map[int]bool{}, between: map[int]int{}}
 	for _, t := range sqlTokens(source) {
 		if t.kind != tokComment {
 			e.code = append(e.code, t)
 		}
 	}
+	// Ended by a token that is none, so every token has one after it (next).
+	e.code = append(e.code, sqlToken{kind: tokSpace})
 	for i, t := range e.code {
 		switch t.kind {
 		case tokPunct:
 			e.punct(t)
 		case tokOperator:
-			if to, ok := comparisons[t.text]; ok && (t.text != "=" || e.setAt != e.depth) {
+			if to, ok := comparisons[t.text]; ok && (t.text != "=" || !e.assigning[e.depth]) {
 				e.edit(t, t.at+len(t.text), to, fmt.Sprintf("%s becomes %s", t.text, to))
 			}
 		case tokNumber:
 			// An integer of any size: a numeric holds more digits than an int64.
 			v, ok := new(big.Int).SetString(t.text, 10)
-			if ok && (t.text != "1" || e.word(i-1) != "SELECT" || e.text(i-2) != "(" || e.word(i-3) != "EXISTS") {
+			if ok && (t.text != "1" || e.before(i, 3) != "EXISTS ( SELECT") {
 				more := v.Add(v, big.NewInt(1)).String()
 				e.edit(t, t.at+len(t.text), more, fmt.Sprintf("%s becomes %s", t.text, more))
 			}
@@ -365,8 +375,9 @@ type sqlEditor struct {
 	code   []sqlToken // every token but the comments
 	out    []textEdit
 	depth  int  // of parentheses
-	setAt  int  // the depth of the SET whose assignments these are, -1 for none
 	shape  bool // in a CREATE or an ALTER, up to its ;
+	// assigning is, by depth, whether these are a SET's assignments.
+	assigning map[int]bool
 	// between is, by depth, the BETWEENs whose AND is still to come.
 	between map[int]int
 	// searched is, of each CASE open, whether it is searched: CASE WHEN, with no operand.
@@ -379,20 +390,18 @@ func (e *sqlEditor) edit(t sqlToken, end int, with, what string) {
 	}
 }
 
-// word is the i-th token in capitals where it is a word, else empty.
-func (e *sqlEditor) word(i int) string {
-	if i < 0 || i >= len(e.code) || e.code[i].kind != tokWord {
-		return ""
+// before is the n tokens before the i-th, fewer at the start, in capitals and between spaces.
+func (e *sqlEditor) before(i, n int) string {
+	var words []string
+	for _, t := range e.code[max(0, i-n):i] {
+		words = append(words, strings.ToUpper(t.text))
 	}
-	return strings.ToUpper(e.code[i].text)
+	return strings.Join(words, " ")
 }
 
-// text is the i-th token, empty past either end.
-func (e *sqlEditor) text(i int) string {
-	if i < 0 || i >= len(e.code) {
-		return ""
-	}
-	return e.code[i].text
+// next is the token after the i-th, in capitals: empty after the last.
+func (e *sqlEditor) next(i int) string {
+	return strings.ToUpper(e.code[i+1].text)
 }
 
 func (e *sqlEditor) punct(t sqlToken) {
@@ -400,13 +409,12 @@ func (e *sqlEditor) punct(t sqlToken) {
 	case "(":
 		e.depth++
 	case ")":
+		delete(e.assigning, e.depth)
 		delete(e.between, e.depth)
 		e.depth--
-		if e.setAt > e.depth {
-			e.setAt = -1
-		}
 	case ";":
-		e.setAt, e.shape = -1, false
+		e.shape = false
+		clear(e.assigning)
 		clear(e.between)
 	}
 }
@@ -445,11 +453,14 @@ func (e *sqlEditor) scope(i int, w string) bool {
 	case "CREATE", "ALTER":
 		e.shape = true
 	case "SET":
-		e.setAt = e.depth
-	case "FROM", "WHERE", "RETURNING":
-		if e.setAt == e.depth {
-			e.setAt = -1
+		e.assigning[e.depth] = true
+	case "FROM":
+		// IS [NOT] DISTINCT FROM compares, inside what is assigned.
+		if e.before(i, 1) != "DISTINCT" {
+			delete(e.assigning, e.depth)
 		}
+	case "WHERE", "RETURNING":
+		delete(e.assigning, e.depth)
 	case "BETWEEN":
 		e.between[e.depth]++
 	case "AND":
@@ -458,9 +469,9 @@ func (e *sqlEditor) scope(i int, w string) bool {
 		}
 		e.between[e.depth]--
 	case "CASE":
-		e.searched = append(e.searched, e.word(i+1) == "WHEN")
+		e.searched = append(e.searched, e.next(i) == "WHEN")
 	case "END":
-		if n := len(e.searched); n > 0 && e.word(i+1) != "IF" && e.word(i+1) != "LOOP" {
+		if n := len(e.searched); n > 0 && e.next(i) != "IF" && e.next(i) != "LOOP" {
 			e.searched = e.searched[:n-1]
 		}
 	default:
@@ -545,8 +556,9 @@ func embeddedIn(pkg, file string) (string, []embedVar) {
 	var vars []embedVar
 	for _, f := range files {
 		for _, decl := range f.Decls {
+			// A //go:embed is over one var only: no const, nor a spec of a group of them.
 			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.VAR {
+			if !ok {
 				continue
 			}
 			for _, spec := range gen.Specs {
@@ -554,11 +566,9 @@ func embeddedIn(pkg, file string) (string, []embedVar) {
 				if !ok {
 					continue
 				}
-				doc := vs.Doc
-				if doc == nil && len(gen.Specs) == 1 {
-					doc = gen.Doc
-				}
-				if len(vs.Names) == 1 && embeds(doc, rel) {
+				// Over a var of its own the directive is the declaration's, and over one in
+				// parentheses the spec's.
+				if len(vs.Names) == 1 && embeds(cmp.Or(vs.Doc, gen.Doc), rel) {
 					v := vs.Names[0]
 					vars = append(vars, embedVar{name: v.Name, alone: v.IsExported() && !readIn(files, v)})
 				}
