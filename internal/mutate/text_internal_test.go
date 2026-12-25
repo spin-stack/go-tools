@@ -64,6 +64,29 @@ func TestTheEditsOfSQLChangeWhatItDecides(t *testing.T) {
 			},
 		},
 		{
+			"a comparison inside what a SET assigns, and IS DISTINCT FROM, which ends no SET",
+			"UPDATE t SET a = b < 2, c = d IS DISTINCT FROM e, f = 3 FROM u JOIN v ON u.id = v.id WHERE t.g = u.g;\n" +
+				"UPDATE w SET h = i IS NOT DISTINCT FROM j, k = 4",
+			[]string{
+				"1: < becomes <=: b <= 2,",
+				"1: 2 becomes 3: b < 3,",
+				"1: 3 becomes 4: f = 4 FROM",
+				"1: = becomes <>: u.id <> v.id",
+				"1: = becomes <>: t.g <> u.g;",
+				"2: the NOT is dropped: i IS DISTINCT FROM",
+				"2: 4 becomes 5: k = 5",
+			},
+		},
+		{
+			"a SET inside parentheses, whose assignments end with them",
+			"WITH x AS (UPDATE t SET a = 1) SELECT * FROM x WHERE b IN (SELECT c FROM d WHERE e = 2)",
+			[]string{
+				"1: 1 becomes 2: SET a = 2)",
+				"1: = becomes <>: e <> 2)",
+				"1: 2 becomes 3: e = 3)",
+			},
+		},
+		{
 			"a BETWEEN's AND, which bounds and decides nothing",
 			"x BETWEEN 1 AND 5 AND (y BETWEEN 2 AND 6) OR z",
 			[]string{
@@ -168,6 +191,42 @@ func TestTheEditsOfSQLChangeWhatItDecides(t *testing.T) {
 			},
 		},
 		{
+			"an EXISTS that the source starts with",
+			"EXISTS (SELECT 1) OR x",
+			[]string{"1: OR becomes AND: (SELECT 1) AND x"},
+		},
+		{
+			"a WHEN no CASE is open for, as an exception handler's",
+			"DO $$ BEGIN x := 1; EXCEPTION WHEN others THEN x := 2; END $$",
+			[]string{
+				"1: 1 becomes 2: x := 2; EXCEPTION",
+				"1: 2 becomes 3: x := 3; END",
+			},
+		},
+		{
+			"a WHEN after the CASEs it was in ended, an END LOOP ending none of them",
+			"DO $$ BEGIN CASE WHEN a THEN LOOP EXIT; END LOOP; WHEN b THEN x := CASE WHEN c THEN 1 END; END CASE; EXCEPTION WHEN others THEN x := 2; END $$",
+			[]string{
+				"1: its condition is negated: CASE WHEN NOT a THEN",
+				"1: its condition is negated: END LOOP; WHEN NOT b THEN",
+				"1: its condition is negated: x := CASE WHEN NOT c THEN",
+				"1: 1 becomes 2: THEN 2 END;",
+				"1: 2 becomes 3: x := 3; END $$",
+			},
+		},
+		{
+			"a WHEN after a simple CASE inside a searched one ended, and one after both ended",
+			"DO $$ BEGIN x := CASE WHEN a THEN CASE k WHEN 1 THEN 2 END WHEN b THEN 3 END; EXCEPTION WHEN others THEN x := 4; END $$",
+			[]string{
+				"1: its condition is negated: x := CASE WHEN NOT a THEN",
+				"1: 1 becomes 2: CASE k WHEN 2 THEN",
+				"1: 2 becomes 3: THEN 3 END WHEN",
+				"1: its condition is negated: END WHEN NOT b THEN",
+				"1: 3 becomes 4: THEN 4 END;",
+				"1: 4 becomes 5: x := 5; END $$",
+			},
+		},
+		{
 			"what a CREATE or an ALTER says, up to its end",
 			"CREATE TABLE IF NOT EXISTS t (a INT NOT NULL DEFAULT 0 CHECK (a >= 0)); alter table t add b bool default true; DELETE FROM t WHERE a > 7",
 			[]string{
@@ -231,6 +290,17 @@ func TestTheEditsOfSQLChangeWhatItDecides(t *testing.T) {
 				"1: = becomes <>: w <>-- a",
 				"2: = becomes <>: <> 5",
 				"2: 5 becomes 6: = 6",
+			},
+		},
+		{
+			"an operator up to a block comment, and a dollar-quoted string that is empty",
+			"a =/* b */ 1 AND c = $$$$ AND d",
+			[]string{
+				"1: = becomes <>: a <>/* b */",
+				"1: 1 becomes 2: */ 2 AND",
+				"1: AND becomes OR: 1 OR c",
+				"1: = becomes <>: c <> $$$$",
+				"1: AND becomes OR: $$$$ OR d",
 			},
 		},
 		{
@@ -326,7 +396,11 @@ func TestAReasonInSQLLeavesItsLinesAlone(t *testing.T) {
 			"fill column b y = 2\n"+ // 5
 			"fill column c z = 3 -- mutate-exempt: z is never read\n"+ // 6
 			"fill column d w = 4\n"+ // 7: under 6's reason
-			"fill column e v = 5\n"), 0o600)) // 8
+			"fill column e v = 5\n"+ // 8
+			"# a note, and no reason\n"+ // 9
+			"fill column f u = 6\n"+ // 10
+			"# mutate-exempt: the last\n"+ // 11
+			"fill column g s = 7\n"), 0o600)) // 12
 
 	planned, err := PlanText(path, "pkg", nil)
 	require.NoError(t, err)
@@ -337,7 +411,7 @@ func TestAReasonInSQLLeavesItsLinesAlone(t *testing.T) {
 		assert.Equal(t, "pkg", m.Package(), "an edit of SQL is not built into the package that embeds it")
 		assert.Zero(t, m.Reason)
 	}
-	assert.Equal(t, []int{5, 5, 8, 8}, lines, "an edit a reason covers was planned, or one it does not was left out")
+	assert.Equal(t, []int{5, 5, 8, 8, 10, 10}, lines, "an edit a reason covers was planned, or one it does not was left out")
 	assert.Equal(t, "fill column b", planned[0].Func, "an edit of SQL is not named by its line's first words")
 
 	exempted, err := ExemptedText(path, "pkg")
@@ -346,7 +420,7 @@ func TestAReasonInSQLLeavesItsLinesAlone(t *testing.T) {
 	for _, m := range exempted {
 		reasons[m.Line] = m.Reason
 	}
-	assert.Equal(t, map[int]int{4: 1, 6: 6, 7: 6}, reasons, "an edit a reason covers is not counted to the line its reason starts on")
+	assert.Equal(t, map[int]int{4: 1, 6: 6, 7: 6, 12: 11}, reasons, "an edit a reason covers is not counted to the line its reason starts on")
 
 	planned, err = PlanText(path, "pkg", map[int]bool{5: true})
 	require.NoError(t, err)
@@ -424,7 +498,9 @@ func TestTheReadersOfAnEmbeddedFileAreTheImportersThatNameItsVariable(t *testing
 	write("migrate/migrate.go", "package migrate\n\nimport \"example.com/m/store\"\n\nvar _ = schema.Allow\n")
 	write("carrier/carrier_test.go", "package carrier_test\n\nimport s \"example.com/m/store\"\n\nvar _ = s.Carry\n")
 	write("dotted/dotted.go", "package dotted\n\nimport . \"example.com/m/store\"\n\nvar _ = Other\n")
-	write("other/other.go", "package other\n\nimport \"example.com/m/store\"\n\nvar _ = schema.Other\n\nfunc f(Allow int) int { return Allow }\n")
+	// Allow and Carry here are other things' names: a parameter, a field of a var, one of a value.
+	write("other/other.go", "package other\n\nimport \"example.com/m/store\"\n\nvar _ = schema.Other\n\nfunc f(Allow int) int { return Allow }\n\n"+
+		"var v struct{ Allow int }\n\nvar _ = v.Allow + struct{ Carry int }{}.Carry\n")
 	write("broken/broken.go", "package broken\n\nfunc {\n")
 	importers := []string{"./broken", "./carrier", "./dotted", "./migrate", "./other"}
 	t.Chdir(root)
