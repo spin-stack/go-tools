@@ -23,11 +23,20 @@ runs:
         dir="$RUNNER_TEMP/go-tools"
         mkdir -p "$dir"
         cd "$dir"
+        # The API refuses a token whose requests of the hour are spent, for up to an hour. The files
+        # are at an address that no such count covers, of the release that /releases/latest names,
+        # read once so that both are of one release.
+        without_api() {
+          base=https://github.com/spin-stack/go-tools/releases
+          tag=$(curl -sSf --max-time 30 -o /dev/null -w '%{redirect_url}' "$base/latest") || return 1
+          tag="${tag##*/tag/}"
+          curl -sSfL --max-time 300 --remote-name-all "$base/download/$tag/checksums.txt" "$base/download/$tag/$archive"
+        }
         # fetch.Client's patience, in shell: this runs before go-tools is here. gh exits 1 on a 4xx
         # as on a 5xx, so a 401 or 404 is asked again too, for about a minute; the token is the
         # job's and the latest release has its files, so neither is expected.
         n=1
-        until gh release download --repo spin-stack/go-tools --clobber --pattern checksums.txt --pattern "$archive"; do
+        until gh release download --repo spin-stack/go-tools --clobber --pattern checksums.txt --pattern "$archive" || without_api; do
           [ "$n" -lt 5 ] || { echo "go-tools: no release download after $n attempts" >&2; exit 1; }
           echo "go-tools: trying again in $((2 << n))s (attempt $((n + 1))/5)" >&2
           sleep $((2 << n))
