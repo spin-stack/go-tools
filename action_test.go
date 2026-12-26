@@ -19,7 +19,9 @@ import (
 
 // The root action downloads the release again when gh fails, waiting 4, 8, 16 and 32 seconds as
 // fetch.Client does, and gives up after the fifth attempt; what it installed is the release's.
-// fails is how many times gh fails before it downloads; sleep is a stub that only logs.
+// Where gh fails, the release is asked for at its own address too, which spends none of the API's requests.
+// fails is how many times gh fails before it downloads; sleep is a stub that only logs, and curl one that serves
+// the release /releases/latest redirects to, or nothing.
 func TestTheActionDownloadsTheReleaseAgainWhenGHFails(t *testing.T) {
 	var action struct {
 		Runs struct {
@@ -39,12 +41,15 @@ func TestTheActionDownloadsTheReleaseAgainWhenGHFails(t *testing.T) {
 
 	for name, c := range map[string]struct {
 		fails  int
+		curl   string // what serves without the API: the release, "" for nothing
 		sleeps []string
 		says   string
 	}{
-		"gh answers":             {fails: 0},
-		"gh fails twice":         {fails: 2, sleeps: []string{"sleep 4", "sleep 8"}},
-		"gh fails every attempt": {fails: 9, sleeps: []string{"sleep 4", "sleep 8", "sleep 16", "sleep 32"}, says: "no release download after 5 attempts"},
+		"gh answers":     {fails: 0},
+		"gh fails twice": {fails: 2, sleeps: []string{"sleep 4", "sleep 8"}},
+		"the API refuses, and the release is at its address":     {fails: 9, curl: "https://github.com/spin-stack/go-tools/releases/tag/v1"},
+		"the API refuses, and /releases/latest names no release": {fails: 2, curl: "https://github.com/login", sleeps: []string{"sleep 4", "sleep 8"}},
+		"gh fails every attempt":                                 {fails: 9, sleeps: []string{"sleep 4", "sleep 8", "sleep 16", "sleep 32"}, says: "no release download after 5 attempts"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			release, bin, temp := t.TempDir(), t.TempDir(), t.TempDir()
@@ -58,6 +63,11 @@ func TestTheActionDownloadsTheReleaseAgainWhenGHFails(t *testing.T) {
 				"gh": `[ "$(grep -c '^gh' '` + log + `')" -gt ` + strconv.Itoa(c.fails) + ` ] || { echo "HTTP 502" >&2; exit 1; }` + "\n" +
 					`cp '` + release + `'/* .`,
 				"sleep": ``,
+				"curl": `case "$*" in
+*'%{redirect_url} https://github.com/spin-stack/go-tools/releases/latest') printf %s '` + c.curl + `'; [ -n '` + c.curl + `' ] ;;
+*' https://github.com/spin-stack/go-tools/releases/download/v1/checksums.txt https://github.com/spin-stack/go-tools/releases/download/v1/` + archive + `') cp '` + release + `'/* . ;;
+*) echo "404" >&2; exit 22 ;;
+esac`,
 			} {
 				stub := "#!/bin/sh\necho \"" + name + " $*\" >> '" + log + "'\n" + body + "\n"
 				if err := os.WriteFile(filepath.Join(bin, name), []byte(stub), 0o700); err != nil { //nolint:gosec // a program the test runs
@@ -74,9 +84,13 @@ func TestTheActionDownloadsTheReleaseAgainWhenGHFails(t *testing.T) {
 			logged, _ := os.ReadFile(log) //nolint:errcheck // every case runs gh, which the comparison says
 			lines := strings.Split(strings.TrimSuffix(string(logged), "\n"), "\n")
 			var sleeps []string
+			asked := 0
 			for _, l := range lines {
-				if strings.HasPrefix(l, "sleep") {
+				switch {
+				case strings.HasPrefix(l, "sleep"):
 					sleeps = append(sleeps, l)
+				case strings.HasPrefix(l, "gh"):
+					asked++
 				}
 			}
 			if !slices.Equal(sleeps, c.sleeps) {
@@ -86,7 +100,7 @@ func TestTheActionDownloadsTheReleaseAgainWhenGHFails(t *testing.T) {
 				t.Fatalf("passed=%t, want a refusal saying %q (none: a pass):\n%s", passed, c.says, said)
 			}
 			if c.says != "" {
-				if asked := len(lines) - len(sleeps); asked != 5 {
+				if asked != 5 {
 					t.Errorf("gh asked %d times, want 5", asked)
 				}
 				return
