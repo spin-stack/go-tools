@@ -26,10 +26,11 @@ type Run struct {
 	Status     string `json:"status"`     // completed, in_progress, queued, ...
 	Conclusion string `json:"conclusion"` // success, failure, cancelled, ...; empty until completed
 	URL        string `json:"html_url"`
+	Attempt    int    `json:"run_attempt"` // 1, and one more each time it is run again
 }
 
-// completed is the status of a run that is over, whatever it concluded.
 const (
+	// completed is the status of a run that is over, whatever it concluded.
 	completed = "completed"
 	// success is a run's or a job's conclusion when it passed.
 	success = "success"
@@ -37,6 +38,13 @@ const (
 
 // Passed is a run that finished and succeeded.
 func (r Run) Passed() bool { return r.Status == completed && r.Conclusion == success }
+
+// Over is a run that has nothing more to say, whatever it concluded: any other's answer is coming.
+func (r Run) Over() bool { return r.Status == completed }
+
+// Cancelled is a run that was stopped before it answered: by a person, or by a newer run that took
+// its place in the line.
+func (r Run) Cancelled() bool { return r.Over() && r.Conclusion == "cancelled" }
 
 // Finished is a run that ran to an answer, success or failure: a cancelled run answered nothing.
 func (r Run) Finished() bool {
@@ -59,8 +67,20 @@ type Trees func(ctx context.Context, sha string) (string, error)
 // asked. A head whose tree cannot be found - its branch force-pushed and the commit gone - is
 // skipped, not fatal: it is one run of forty.
 func Answer(ctx context.Context, runs []Run, sha, tree string, events []string, trees Trees) (Run, bool) {
+	return newest(ctx, runs, sha, tree, events, trees, func(r Run) bool { return r.Over() && !r.Cancelled() })
+}
+
+// Going is the newest of runs (newest first) that is not over yet on tree, found as Answer finds the
+// one that is, and whether there is one: its answer is coming, and another run asked for now would
+// wait behind it.
+func Going(ctx context.Context, runs []Run, sha, tree string, events []string, trees Trees) (Run, bool) {
+	return newest(ctx, runs, sha, tree, events, trees, func(r Run) bool { return !r.Over() })
+}
+
+// newest is the first of runs that is as asked, of one of events, and on tree.
+func newest(ctx context.Context, runs []Run, sha, tree string, events []string, trees Trees, as func(Run) bool) (Run, bool) {
 	for _, r := range runs {
-		if r.Status != "completed" || r.Conclusion == "cancelled" || !slices.Contains(events, r.Event) {
+		if !as(r) || !slices.Contains(events, r.Event) {
 			continue
 		}
 		if r.HeadSHA == sha {
@@ -119,11 +139,11 @@ func Base(ctx context.Context, main []Commit, passed []Run, trees Trees) (Commit
 type Verdict struct {
 	Lines []string
 	OK    bool
-	// Missing is each workflow with no answer on the commit: never run there, or the gate's pass
-	// left a lane out. A run of it, dispatched now, answers. A run that failed is not missing:
-	// running it again until it passes would hide what it found.
+	// Missing is each workflow with no answer on the commit and none coming: never run there, each
+	// of its runs cancelled, or the gate's pass left a lane out. A run of it, asked for now, answers.
+	// A run that failed is not missing: running it again until it passes would hide what it found.
 	Missing []string
-	// Running is the second workflow still running on the commit: its answer is coming.
+	// Running is either workflow still running on the commit: its answer is coming.
 	Running bool
 	// Failed is each workflow whose answer is a run that finished and did not pass. One that was
 	// waited on may yet be run again: a spot re-run makes the failed jobs the run's next attempt.
@@ -133,12 +153,19 @@ type Verdict struct {
 // Judge is a release's verdict over the gate's answer for the commit's tree - the run, or none -
 // and the runs of a second workflow on the commit itself (newest first), when there is one: the
 // lanes that run on every push to main, whose newest run on the commit is the answer, since a
-// re-run replaces a conclusion and a run cancelled for want of a machine is dispatched again.
-// left is the lane the gate's pass did not run, empty when it ran them all.
-func Judge(sha, workflow string, answer Run, found bool, left, also string, alsoRuns []Run) Verdict {
+// re-run replaces a conclusion; a run cancelled answered nothing, and the one before it is asked.
+// left is the lane the gate's pass did not run, empty when it ran them all. going is the gate's run
+// on the tree that is not over, newer than the one that failed: none is a Run with no status.
+func Judge(sha, workflow string, answer Run, found bool, left string, going Run, also string, alsoRuns []Run) Verdict {
 	var v Verdict
 	v.OK = true
 	switch {
+	case found && left == "" && answer.Passed():
+		v.Lines = append(v.Lines, workflow+" passed on "+sha+"'s tree: "+answer.URL)
+	case going.Status != "":
+		v.OK = false
+		v.Running = true
+		v.Lines = append(v.Lines, "::error::"+workflow+" is still running on "+sha+"'s tree ("+going.Status+"): release once it has passed: "+going.URL)
 	case !found:
 		v.OK = false
 		v.Missing = append(v.Missing, workflow)
@@ -147,31 +174,37 @@ func Judge(sha, workflow string, answer Run, found bool, left, also string, also
 		v.OK = false
 		v.Missing = append(v.Missing, workflow)
 		v.Lines = append(v.Lines, "::error::"+workflow+" passed on "+sha+"'s tree without running "+left+" ("+answer.URL+"): not a release's proof")
-	case answer.Conclusion != success:
+	default:
 		v.OK = false
 		v.Failed = append(v.Failed, workflow)
 		v.Lines = append(v.Lines, "::error::"+workflow+" did not pass on "+sha+"'s tree ("+answer.Conclusion+"): "+answer.URL)
-	default:
-		v.Lines = append(v.Lines, workflow+" passed on "+sha+"'s tree: "+answer.URL)
 	}
 	if also == "" {
 		return v
+	}
+	var last Run // the newest that was not cancelled
+	if i := slices.IndexFunc(alsoRuns, func(r Run) bool { return !r.Cancelled() }); i >= 0 {
+		last = alsoRuns[i]
 	}
 	switch {
 	case len(alsoRuns) == 0:
 		v.OK = false
 		v.Missing = append(v.Missing, also)
 		v.Lines = append(v.Lines, "::error::"+also+" never ran on "+sha+" from a push to main: a release is made from a commit main tested")
-	case alsoRuns[0].Passed():
-		v.Lines = append(v.Lines, also+" passed on "+sha+": "+alsoRuns[0].URL)
-	case alsoRuns[0].Status == "completed":
+	case last.Status == "":
+		v.OK = false
+		v.Missing = append(v.Missing, also)
+		v.Lines = append(v.Lines, "::error::"+also+" was cancelled on "+sha+" before it answered: "+alsoRuns[0].URL)
+	case last.Passed():
+		v.Lines = append(v.Lines, also+" passed on "+sha+": "+last.URL)
+	case last.Over():
 		v.OK = false
 		v.Failed = append(v.Failed, also)
-		v.Lines = append(v.Lines, "::error::"+also+" did not pass on "+sha+" ("+alsoRuns[0].Conclusion+"): "+alsoRuns[0].URL)
+		v.Lines = append(v.Lines, "::error::"+also+" did not pass on "+sha+" ("+last.Conclusion+"): "+last.URL)
 	default:
 		v.OK = false
 		v.Running = true
-		v.Lines = append(v.Lines, "::error::"+also+" is still running on "+sha+" ("+alsoRuns[0].Status+"): release once it has passed: "+alsoRuns[0].URL)
+		v.Lines = append(v.Lines, "::error::"+also+" is still running on "+sha+" ("+last.Status+"): release once it has passed: "+last.URL)
 	}
 	return v
 }

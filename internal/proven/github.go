@@ -25,7 +25,7 @@ type GitHub struct {
 	API   string // https://api.github.com, or a test's server
 	Repo  string // owner/name
 	Token string
-	// DispatchToken is what Dispatch starts a run with, Token when empty. GitHub sends no
+	// DispatchToken is what Dispatch and Rerun start a run with, Token when empty. GitHub sends no
 	// workflow_run for a run GITHUB_TOKEN started, so a workflow that re-runs what lost its
 	// machine never hears of it; an app's token is heard, and lives an hour.
 	DispatchToken string
@@ -50,8 +50,20 @@ func (g GitHub) Runs(ctx context.Context, workflow string, query url.Values, lim
 // Dispatch starts a run of workflow (its file name) on ref, as its workflow_dispatch: the API
 // answers 204 with no body and no run id, so the run is found afterwards among the commit's.
 func (g GitHub) Dispatch(ctx context.Context, workflow, ref string) error {
-	u := g.API + "/repos/" + g.Repo + "/actions/workflows/" + workflow + "/dispatches"
-	body, err := json.Marshal(map[string]string{"ref": ref})
+	return g.start(ctx, "/actions/workflows/"+workflow+"/dispatches", map[string]string{"ref": ref}, http.StatusNoContent)
+}
+
+// Rerun runs every job of a run that is over again, as the run's next attempt: of the commit it was
+// of, wherever its branch is by now.
+func (g GitHub) Rerun(ctx context.Context, run int64) error {
+	return g.start(ctx, "/actions/runs/"+strconv.FormatInt(run, 10)+"/rerun", struct{}{}, http.StatusCreated)
+}
+
+// start is one POST that starts a run, answered as wanted or an error with what the API said. It is
+// made once: one with no answer may have started its run.
+func (g GitHub) start(ctx context.Context, path string, with any, wanted int) error {
+	u := g.API + "/repos/" + g.Repo + path
+	body, err := json.Marshal(with)
 	if err != nil {
 		return err
 	}
@@ -70,7 +82,7 @@ func (g GitHub) Dispatch(ctx context.Context, workflow, ref string) error {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }() // read-only
-	if resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode != wanted {
 		said, _ := io.ReadAll(io.LimitReader(resp.Body, 512)) // mutate-exempt: how much of a refusal is quoted
 		return fmt.Errorf("POST %s: %s: %s", u, resp.Status, strings.TrimSpace(string(said)))
 	}
@@ -246,14 +258,25 @@ func (g GitHub) do(ctx context.Context, u, accept string) (*http.Response, error
 var ErrGone = errors.New("no longer held")
 
 // TreesOf is a Trees that asks the clone at root first - free, and the commit is there for
-// anything on main - and the API for a commit the clone has not: a pull request's head.
+// anything on main - and the API for a commit the clone has not: a pull request's head. It asks for
+// each once, since a commit's tree is what it was: a release that waits asks after the same forty
+// runs every half minute, and GitHub gives a workflow's token a thousand requests an hour.
 func TreesOf(root string, g GitHub) Trees {
+	known := map[string]string{}
 	return func(ctx context.Context, sha string) (string, error) {
+		if tree, ok := known[sha]; ok {
+			return tree, nil
+		}
 		out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--verify", "--quiet", sha+"^{tree}").Output()
 		if err == nil {
 			return strings.TrimSpace(string(out)), nil
 		}
-		return g.Tree(ctx, sha)
+		tree, err := g.Tree(ctx, sha)
+		if err != nil {
+			return "", err
+		}
+		known[sha] = tree
+		return tree, nil
 	}
 }
 

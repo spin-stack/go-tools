@@ -111,8 +111,8 @@ func TestTheClientReadsOneRepository(t *testing.T) {
 }
 
 // The API's bad moment is asked again, and a refusal is the answer at once: a 502 the API answers
-// a minute later is no reason to fail the run. A dispatch is made once whatever it was answered,
-// since one that got no answer may have started its run.
+// a minute later is no reason to fail the run. A run is asked for once whatever was answered, by a
+// dispatch or again, since an ask that got no answer may have started it.
 func TestTheAPIsBadMomentIsAskedAgain(t *testing.T) {
 	fetch.Hurried(t)
 	asked := map[string]int{}
@@ -144,6 +144,9 @@ func TestTheAPIsBadMomentIsAskedAgain(t *testing.T) {
 	err := gh.Dispatch(t.Context(), "kvm.yml", "main")
 	require.ErrorContains(t, err, "502 Bad Gateway")
 	assert.Equal(t, 1, asked["POST /repos/o/r/actions/workflows/kvm.yml/dispatches"])
+	err = gh.Rerun(t.Context(), 17)
+	require.ErrorContains(t, err, "502 Bad Gateway")
+	assert.Equal(t, 1, asked["POST /repos/o/r/actions/runs/17/rerun"])
 }
 
 // clone is a repository with a chain of commits, each a file more, and a commit on a branch with
@@ -195,6 +198,16 @@ func TestTreesComeFromTheCloneThenTheAPI(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "tree-abc", tree)
 	assert.Equal(t, []string{"/repos/o/r/commits/abc"}, *asked)
+
+	// The API is asked for a tree once, and again only for one that it did not give.
+	tree, err = trees(ctx, "abc")
+	require.NoError(t, err)
+	assert.Equal(t, "tree-abc", tree)
+	for range 2 {
+		_, err = trees(ctx, "nope")
+		require.ErrorContains(t, err, "404")
+	}
+	assert.Equal(t, []string{"/repos/o/r/commits/abc", "/repos/o/r/commits/nope", "/repos/o/r/commits/nope"}, *asked)
 
 	_, err = proven.FirstParent(ctx, root, "nope", 2)
 	require.ErrorContains(t, err, "git log nope")

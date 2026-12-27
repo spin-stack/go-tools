@@ -26,7 +26,7 @@ A pull request's head, rebased onto a main that did not move, merges as a commit
 tree: the same bytes, another sha. The lanes that passed on the head passed on the merge, and do
 not need an hour to say so again. So every answer here is found by tree: a run on the commit
 itself, or on any commit with its tree, the newest that finished first. A cancelled run finished
-nothing and answers for nothing; a run still going is not an answer yet.
+nothing and answers for nothing; a run still going is not an answer yet, and `release` waits for it.
 
 A commit's tree comes from the clone when the clone has it, which is free, and from the API when
 it does not - a pull request's head is nowhere in a checkout of main.
@@ -88,8 +88,8 @@ on its pull request's branch as the same tree.
 
 Refuses (exits 1) a commit the gate did not pass on, by tree, and a commit the lanes that run on
 every push to main (`-also`, `kvm.yml`; empty asks only the gate) did not pass on, by sha: their
-newest run on it, since a re-run replaces a conclusion and a run cancelled for want of a machine
-is dispatched again. Each answer is a line, the refusals as `::error::` for the job's log. `-ran` is
+newest run on it that was not cancelled, since a re-run replaces a conclusion. Each answer is a
+line, the refusals as `::error::` for the job's log. `-ran` is
 `tree`'s: a pass that left one of its lanes out is refused as a release's proof. A release that is
 allowed writes `sha=<the commit released>`, which the rest of the workflow builds, attests and
 tags: with `-newest` that is not always the commit asked about.
@@ -104,21 +104,24 @@ dispatched there, and the gate's runs are asked for once however far it walks, b
 answers by tree. With none of them passed, the release is asked of `-sha` as it was, below. `0`,
 the default, asks about `-sha` alone.
 
-`-wait 2h` makes the answers a release is missing instead of refusing for them. A workflow with no
-answer on the commit - never run there, or the gate's pass left a lane out - is dispatched on
-`-main`, once, and the verdict is asked again every 30 seconds until that run, and any run of
-`-also` still going on the commit, has finished, or the wait is up. A run that failed is never
-dispatched again: running it until it passes would hide what it found, so a failure refuses as
-it did. The job needs `actions: write` to dispatch.
+`-wait 2h` waits for the answers a release is missing instead of refusing for them, and makes those
+that are not on their way. A run still going is waited for: the gate's on the commit's tree, `-also`'s
+on the commit. A run cancelled before it answered is run again, on the commit it was of, as often as
+that happens. A workflow with neither - never run there, or the gate's pass left a lane out - is
+dispatched on `-main`, once. The verdict is asked again every 30 seconds until each of those runs is
+over, or the wait is up. A run that failed is never asked for again: running it until it passes would
+hide what it found, so a failure refuses as it did. The job needs `actions: write` to dispatch and to
+run again.
 
 Every ask of the API, in every subcommand, is asked again when the API does not answer it, as
 [versions](../versions/#a-server-having-a-bad-moment) asks a download again: a 500, 502, 503 or
 504, a 408, a 429 or no response, up to five times in about a minute, each wait said on stderr. GitHub's API answers
 502 for an ask it answers a minute later, and one is no reason to fail a run or refuse a release.
-What outlasts that stops the command with what the API said. A 4xx stops it at once, and a
-dispatch is made once whatever it was answered: one with no answer may have started its run.
+What outlasts that stops the command with what the API said. A 4xx stops it at once, and a run is
+asked for once whatever was answered: an ask with no answer may have started it. A commit's tree is
+asked for once too, since a wait asks after the same runs every 30 seconds.
 
-`GH_DISPATCH_TOKEN` is what the dispatch is made with, `GH_TOKEN`'s when unset. GitHub sends no
+`GH_DISPATCH_TOKEN` is what a run is dispatched and run again with, `GH_TOKEN`'s when unset. GitHub sends no
 `workflow_run` for a run `GITHUB_TOKEN` started, so a workflow that re-runs what lost its spot
 machine never hears that run end: given a GitHub App's token, it does. That token lives an hour,
 and the wait is longer, so every ask after the dispatch is `GH_TOKEN`'s, the job's own.
