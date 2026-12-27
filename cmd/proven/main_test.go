@@ -3,14 +3,18 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +49,7 @@ type ciRun struct {
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	URL        string `json:"html_url"`
+	Attempt    int    `json:"run_attempt"`
 }
 
 // fixture is a clone of main with three commits and a pull request's head that has the second's
@@ -54,8 +59,15 @@ type ciRun struct {
 type fixture struct {
 	main  []string // main, main~1, main~2
 	pr    string
+	same  string // a commit of main's tree, on no branch
 	kvm   []ciRun
 	newer []ciRun // ci.yml's runs newer than the fixture's own, run 7's jobs a pointer's
+	// then is what a run of ci.yml or kvm.yml reads as on each of the next asks that would list
+	// it, by its id; its last state stays.
+	then map[int64][]ciRun
+	// reruns is what a run reads as after each time it is run again, as then has it; a run with
+	// none left is refused.
+	reruns map[int64][][]ciRun
 	// dispatched is the conclusion of the kvm.yml run a dispatch starts, on dispatchedOn.
 	dispatched   string
 	dispatchedOn string
@@ -73,8 +85,9 @@ type fixture struct {
 	// before is the statuses a path answers, one an ask, before it answers as it does.
 	before  map[string][]int
 	asked   []string
-	api     string // the test server
-	archive []byte // run 6's artifact, a zip of a lane's logs
+	posts   []string // what was asked to run, in order: the path after actions/
+	api     string   // the test server
+	archive []byte   // run 6's artifact, a zip of a lane's logs
 }
 
 func setup(t *testing.T) *fixture {
@@ -93,13 +106,14 @@ func setup(t *testing.T) *fixture {
 	git("checkout", "-q", "-b", "pr", "HEAD~1")
 	git("commit", "-q", "--allow-empty", "-m", "rebased")
 	git("checkout", "-q", "main")
-	f := &fixture{main: []string{git("rev-parse", "main"), git("rev-parse", "main~1"), git("rev-parse", "main~2")}, pr: git("rev-parse", "pr"), dispatchToken: "tok"}
+	f := &fixture{main: []string{git("rev-parse", "main"), git("rev-parse", "main~1"), git("rev-parse", "main~2")}, pr: git("rev-parse", "pr"), same: git("commit-tree", "-m", "of main's tree", "main^{tree}"), dispatchToken: "tok", then: map[int64][]ciRun{}, reruns: map[int64][][]ciRun{}}
 	t.Chdir(root)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.asked = append(f.asked, r.URL.RequestURI())
 		token := "tok"
-		if strings.HasSuffix(r.URL.Path, "/dispatches") {
+		if r.Method == http.MethodPost {
+			f.posts = append(f.posts, strings.TrimPrefix(r.URL.Path, "/repos/o/r/actions/"))
 			token = f.dispatchToken
 		}
 		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
@@ -110,22 +124,10 @@ func setup(t *testing.T) *fixture {
 		}
 		switch r.URL.Path {
 		case "/repos/o/r/actions/workflows/ci.yml/runs":
-			// As the API filters: status=success is the passed runs, status=completed every finished one.
-			var runs []ciRun
-			for _, run := range append(slices.Clone(f.newer), []ciRun{
-				{ID: 6, HeadSHA: f.main[0], HeadBranch: "main", Event: "schedule", Status: "completed", Conclusion: "failure", URL: "u6"},
-				{ID: 5, HeadSHA: "elsewhere", Event: "schedule", Status: "completed", Conclusion: "cancelled", URL: "u5"},
-				{ID: 4, HeadSHA: f.pr, Event: "workflow_dispatch", Status: "completed", Conclusion: "success", URL: "u4"},
-				{ID: 3, HeadSHA: f.main[2], Event: "schedule", Status: "completed", Conclusion: "success", URL: "u3"},
-			}...) {
-				if r.URL.Query().Get("status") != "success" || run.Conclusion == "success" {
-					runs = append(runs, run)
-				}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": runs})
+			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": f.ciOf(r.URL.Query())})
 		case "/repos/o/r/actions/workflows/kvm.yml/runs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": f.kvmOn(r.URL.Query().Get("head_sha"))})
-		case "/repos/o/r/actions/runs/4/jobs":
+		case "/repos/o/r/actions/runs/4/jobs", "/repos/o/r/actions/runs/10/jobs":
 			_, _ = w.Write([]byte(`{"jobs": [{"id": 41, "name": "short", "conclusion": "success"}, {"id": 42, "name": "e2e-verify:1/1", "conclusion": "success", "html_url": "j42", "labels": ["runs-on/fleet=kvm"]}]}`))
 		case "/repos/o/r/actions/runs/7/jobs":
 			// ci.yml on main when another run passed on its tree: the plan, and every lane skipped.
@@ -342,7 +344,7 @@ func TestReleaseFallsBackToItsOwnCommitWhenNoneOfMainPassed(t *testing.T) {
 	fastPoll(t)
 	f.dispatched, f.dispatchedOn = "success", f.main[1]
 	out = stdout(t, func() {
-		err = run(t.Context(), []string{"release", "-sha", f.main[1], "-newest", "2", "-wait", "1m"})
+		err = run(soon(t), []string{"release", "-sha", f.main[1], "-newest", "2", "-wait", "1m"})
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "the gates passed on no commit of main from "+f.main[1]+" back 2 commits: it is what the release is asked of\n"+
@@ -651,7 +653,7 @@ func TestReleaseDispatchesTheAnswerItIsMissing(t *testing.T) {
 	fastPoll(t)
 	f.dispatched, f.dispatchedOn = "success", f.main[1]
 	var err error
-	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "1m"}) })
+	out := stdout(t, func() { err = run(soon(t), []string{"release", "-sha", f.main[1], "-wait", "1m"}) })
 	require.NoError(t, err)
 	assert.Equal(t, "kvm.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1m0s\nci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k99\nsha="+f.main[1]+"\n", out)
 }
@@ -663,7 +665,7 @@ func TestReleaseNeverDispatchesARunThatFailed(t *testing.T) {
 	fastPoll(t)
 	f.dispatched, f.dispatchedOn = "failure", f.main[0]
 	var err error
-	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[0], "-wait", "1m"}) })
+	out := stdout(t, func() { err = run(soon(t), []string{"release", "-sha", f.main[0], "-wait", "1m"}) })
 	require.ErrorIs(t, err, errRefused)
 	assert.Equal(t, "kvm.yml has no answer on "+f.main[0]+": dispatched on main, waiting for it up to 1m0s\n::error::ci.yml did not pass on "+f.main[0]+"'s tree (failure): u6\n::error::kvm.yml did not pass on "+f.main[0]+" (failure): k99\n", out)
 	assert.NotContains(t, f.asked, "/repos/o/r/actions/workflows/ci.yml/dispatches")
@@ -678,7 +680,7 @@ func TestReleaseDispatchesWithTheDispatchToken(t *testing.T) {
 	f.dispatchToken = "app"
 	f.dispatched, f.dispatchedOn = "success", f.main[1]
 	var err error
-	stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "1m"}) })
+	stdout(t, func() { err = run(soon(t), []string{"release", "-sha", f.main[1], "-wait", "1m"}) })
 	require.NoError(t, err)
 	assert.Contains(t, f.asked, "/repos/o/r/actions/workflows/kvm.yml/dispatches")
 }
@@ -706,7 +708,7 @@ func TestReleaseWaitsForTheReRunOfARunThatFailed(t *testing.T) {
 			f.attempts = []ciRun{run99, run99, run99, again, again, passed}
 			var err error
 			out := stdout(t, func() {
-				err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "1m", "-rerun", tc.rerun})
+				err = run(soon(t), []string{"release", "-sha", f.main[1], "-wait", "1m", "-rerun", tc.rerun})
 			})
 			if tc.want != nil {
 				require.ErrorIs(t, err, tc.want)
@@ -726,7 +728,7 @@ func TestReleaseGivesARerunOnlyToWhatItWaitedOn(t *testing.T) {
 	f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[0], Event: "push", Status: "completed", Conclusion: "success", URL: "k9"}}
 	var err error
 	start := time.Now()
-	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[0], "-wait", "1h", "-rerun", "1h"}) })
+	out := stdout(t, func() { err = run(soon(t), []string{"release", "-sha", f.main[0], "-wait", "1h", "-rerun", "1h"}) })
 	require.ErrorIs(t, err, errRefused)
 	assert.Less(t, time.Since(start), time.Minute, "not the hour")
 	assert.Equal(t, "::error::ci.yml did not pass on "+f.main[0]+"'s tree (failure): u6\nkvm.yml passed on "+f.main[0]+": k9\n", out)
@@ -736,7 +738,7 @@ func TestReleaseGivesARerunOnlyToWhatItWaitedOn(t *testing.T) {
 	f.dispatched, f.dispatchedOn = "failure", f.main[1]
 	start = time.Now()
 	stdout(t, func() {
-		err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "1h", "-rerun", "50ms"})
+		err = run(soon(t), []string{"release", "-sha", f.main[1], "-wait", "1h", "-rerun", "50ms"})
 	})
 	require.ErrorIs(t, err, errRefused)
 	took := time.Since(start)
@@ -751,7 +753,7 @@ func TestReleaseWaitsForARunStillGoingUntilTheWaitIsUp(t *testing.T) {
 	f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[1], Event: "push", Status: "in_progress", URL: "k9"}}
 	var err error
 	start := time.Now()
-	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "50ms"}) })
+	out := stdout(t, func() { err = run(soon(t), []string{"release", "-sha", f.main[1], "-wait", "50ms"}) })
 	require.ErrorIs(t, err, errRefused)
 	assert.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond, "it waited")
 	assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\n::error::kvm.yml is still running on "+f.main[1]+" (in_progress): release once it has passed: k9\n", out)
@@ -779,7 +781,7 @@ func TestTheAPIsBadMomentIsNotTheAnswer(t *testing.T) {
 			f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[1], Event: "push", Status: "completed", Conclusion: "success", URL: "k9"}}
 			f.before = map[string][]int{runs: tc.before}
 			var err error
-			out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", tc.wait}) })
+			out := stdout(t, func() { err = run(soon(t), []string{"release", "-sha", f.main[1], "-wait", tc.wait}) })
 			if tc.want != "" {
 				require.ErrorContains(t, err, tc.want)
 				return
@@ -798,6 +800,15 @@ func fastPoll(t *testing.T) {
 	t.Cleanup(func() { poll = was })
 }
 
+// soon is the test's context, over in seconds: a release that waits on for what never comes fails its
+// test then, and not when the package's time is up.
+func soon(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // GitHub lists a dispatched run a few seconds after the dispatch, and the commit may have runs of
 // the workflow that answer nothing - kvm.yml's schedule run: release waits for the run its dispatch
 // started, told apart from the ones before it.
@@ -807,7 +818,7 @@ func TestReleaseWaitsForTheRunItsDispatchStarted(t *testing.T) {
 	f.kvm = []ciRun{{ID: 8, HeadSHA: f.main[1], Event: "schedule", Status: "completed", Conclusion: "success", URL: "k8"}}
 	f.dispatched, f.dispatchedOn, f.lag = "success", f.main[1], 2
 	var err error
-	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1], "-wait", "1m"}) })
+	out := stdout(t, func() { err = run(soon(t), []string{"release", "-sha", f.main[1], "-wait", "1m"}) })
 	require.NoError(t, err)
 	assert.Equal(t, "kvm.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1m0s\nci.yml passed on "+f.main[1]+"'s tree: u4\nkvm.yml passed on "+f.main[1]+": k99\nsha="+f.main[1]+"\n", out)
 }
@@ -816,7 +827,7 @@ func TestReleaseWaitsForTheRunItsDispatchStarted(t *testing.T) {
 func TestReleaseStopsOnARefusedDispatch(t *testing.T) {
 	f := setup(t)
 	f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[1], Event: "push", Status: "completed", Conclusion: "success", URL: "k9"}}
-	err := run(t.Context(), []string{"release", "-sha", f.main[1], "-ran", "e2e-suites", "-wait", "1m"})
+	err := run(soon(t), []string{"release", "-sha", f.main[1], "-ran", "e2e-suites", "-wait", "1m"})
 	require.ErrorContains(t, err, "422")
 	require.ErrorContains(t, err, "no ci.yml dispatch is asked in these tests")
 }
@@ -831,11 +842,253 @@ func TestReleaseIsRefusedWhenItsDispatchAnsweredNothing(t *testing.T) {
 	var err error
 	start := time.Now()
 	out := stdout(t, func() {
-		err = run(t.Context(), []string{"release", "-sha", f.main[1], "-ran", "e2e-suites", "-wait", "1h"})
+		err = run(soon(t), []string{"release", "-sha", f.main[1], "-ran", "e2e-suites", "-wait", "1h"})
 	})
 	require.ErrorIs(t, err, errRefused)
 	assert.Less(t, time.Since(start), time.Minute, "not the hour")
 	assert.Equal(t, "ci.yml has no answer on "+f.main[1]+": dispatched on main, waiting for it up to 1h0m0s\n::error::ci.yml passed on "+f.main[1]+"'s tree without running e2e-suites (u7): not a release's proof\nkvm.yml passed on "+f.main[1]+": k9\n", out)
+}
+
+// states is what a run of the commit reads as, ask after ask: each "<status or conclusion>/<attempt>".
+func states(run ciRun, as ...string) []ciRun {
+	var out []ciRun
+	for _, a := range as {
+		said, attempt, _ := strings.Cut(a, "/")
+		next := run
+		next.Status, next.Conclusion = "completed", said
+		if said == "in_progress" || said == "pending" {
+			next.Status, next.Conclusion = said, ""
+		}
+		_, _ = fmt.Sscan(attempt, &next.Attempt)
+		out = append(out, next)
+	}
+	return out
+}
+
+// The gate's run still going on the commit's tree is waited for, as kvm.yml's is, and nothing is
+// dispatched beside it: main's dispatch would be the one run that waits behind it, and the next
+// merge's takes that place. Its answer is the release's, a failure too.
+func TestReleaseWaitsForTheGatesRunStillGoing(t *testing.T) {
+	const events = "workflow_dispatch,push" // which leaves out run 6, main's schedule run that failed
+	for name, tc := range map[string]struct {
+		on    func(f *fixture) string // the commit the run is of
+		older bool                    // a run on main that failed before it
+		since bool                    // and one that failed after it
+		limit string                  // how many of the newest are asked: with 1, another commit's is newer
+		ran   string                  // the lane asked for, which a run on main before it had skipped
+		as    []string
+		wait  string
+		want  string
+		ok    bool
+	}{
+		"on the commit, and it passes": {
+			on: func(f *fixture) string { return f.main[0] }, as: []string{"pending/1", "in_progress/1", "in_progress/1", "success/1"},
+			wait: "1m", ok: true, want: "ci.yml passed on %[1]s's tree: u10\nkvm.yml passed on %[1]s: k9\nsha=%[1]s\n",
+		},
+		"on another commit of its tree": {
+			on: func(f *fixture) string { return f.same }, as: []string{"in_progress/1", "in_progress/1", "success/1"},
+			wait: "1m", ok: true, want: "ci.yml passed on %[1]s's tree: u10\nkvm.yml passed on %[1]s: k9\nsha=%[1]s\n",
+		},
+		"after one that failed": {
+			on: func(f *fixture) string { return f.main[0] }, older: true, as: []string{"in_progress/1", "in_progress/1", "success/1"},
+			wait: "1m", ok: true, want: "ci.yml passed on %[1]s's tree: u10\nkvm.yml passed on %[1]s: k9\nsha=%[1]s\n",
+		},
+		"after one that left a lane out": {
+			on: func(f *fixture) string { return f.main[0] }, ran: "e2e-verify", as: []string{"in_progress/1", "in_progress/1", "success/1"},
+			wait: "1m", ok: true, want: "ci.yml passed on %[1]s's tree: u10\nkvm.yml passed on %[1]s: k9\nsha=%[1]s\n",
+		},
+		"behind the newest that are asked": {
+			on: func(f *fixture) string { return f.main[0] }, limit: "1", as: []string{"in_progress/1", "in_progress/1", "success/1"},
+			wait: "1m", ok: true, want: "ci.yml passed on %[1]s's tree: u10\nkvm.yml passed on %[1]s: k9\nsha=%[1]s\n",
+		},
+		"but not after one made later failed, which is the answer": {
+			on: func(f *fixture) string { return f.main[0] }, since: true, as: append(slices.Repeat([]string{"in_progress/1"}, 9), "success/1"),
+			wait: "1m", want: "::error::ci.yml did not pass on %[1]s's tree (failure): u11\nkvm.yml passed on %[1]s: k9\n",
+		},
+		"and it fails": {
+			on: func(f *fixture) string { return f.main[0] }, as: []string{"in_progress/1", "in_progress/1", "failure/1"},
+			wait: "1m", want: "::error::ci.yml did not pass on %[1]s's tree (failure): u10\nkvm.yml passed on %[1]s: k9\n",
+		},
+		"until the wait is up": {
+			on: func(f *fixture) string { return f.main[0] }, as: []string{"in_progress/1"},
+			wait: "50ms", want: "::error::ci.yml is still running on %[1]s's tree (in_progress): release once it has passed: u10\nkvm.yml passed on %[1]s: k9\n",
+		},
+		"with no wait": {
+			on: func(f *fixture) string { return f.main[0] }, as: []string{"pending/1"},
+			wait: "0", want: "::error::ci.yml is still running on %[1]s's tree (pending): release once it has passed: u10\nkvm.yml passed on %[1]s: k9\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			fastPoll(t)
+			f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[0], Event: "push", Status: "completed", Conclusion: "success", URL: "k9"}}
+			going := ciRun{ID: 10, HeadSHA: tc.on(f), HeadBranch: "main", Event: "push", URL: "u10"}
+			f.newer, f.then[10] = []ciRun{going}, states(going, tc.as...)
+			if tc.older {
+				f.newer = append(f.newer, ciRun{ID: 8, HeadSHA: f.main[0], HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "failure", URL: "u8"})
+			}
+			if tc.since {
+				f.newer = append([]ciRun{{ID: 11, HeadSHA: f.main[0], HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "failure", URL: "u11"}}, f.newer...)
+				defer func() { assert.Greater(t, len(f.then[10]), 1, "it was asked for again and again") }()
+			}
+			args := []string{"release", "-sha", f.main[0], "-events", events, "-wait", tc.wait}
+			if tc.ran != "" {
+				f.newer = append(f.newer, ciRun{ID: 7, HeadSHA: f.main[0], HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "success", URL: "u7"})
+				args = append(args, "-ran", tc.ran)
+			}
+			if tc.limit != "" {
+				f.newer = append([]ciRun{{ID: 12, HeadSHA: "elsewhere", HeadBranch: "main", Event: "push", Status: "completed", Conclusion: "success", URL: "u12"}}, f.newer...)
+				args = append(args, "-limit", tc.limit)
+			}
+			var err error
+			out := stdout(t, func() {
+				err = run(soon(t), args)
+			})
+			assert.Equal(t, fmt.Sprintf(tc.want, f.main[0]), out)
+			assert.NotContains(t, strings.Join(f.asked, " "), "/dispatches")
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, errRefused)
+		})
+	}
+}
+
+// A cancelled run gave no answer: the release has it run again, and not a new
+// one, which would be of wherever main is by now. The gate's own, cancelled as the next merge took
+// its place; kvm.yml's; one the release dispatched itself; and one cancelled again, once more.
+// The API lists it as it was for a moment after that. A cancelled run is no refusal, a run again
+// that failed is.
+func TestReleaseRunsACancelledRunAgain(t *testing.T) {
+	kvmPassed := func(f *fixture) {
+		f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[0], Event: "push", Status: "completed", Conclusion: "success", URL: "k9"}}
+	}
+	gate := func(f *fixture, as ...string) ciRun {
+		run := ciRun{ID: 10, HeadSHA: f.main[0], HeadBranch: "main", Event: "push", URL: "u10"}
+		f.newer, f.then[10] = []ciRun{run}, states(run, as...)
+		return run
+	}
+	const again = "ci.yml was cancelled on %[1]s before it answered: run again, waiting for it up to 1m0s: u10\n"
+	const green = "ci.yml passed on %[1]s's tree: u10\n"
+	for name, tc := range map[string]struct {
+		setup  func(f *fixture)
+		events string
+		want   string
+		ok     bool
+		posts  []string // what was asked for, in order
+	}{
+		"the gate's": {
+			setup: func(f *fixture) {
+				kvmPassed(f)
+				run := gate(f, "cancelled/1")
+				f.reruns[10] = [][]ciRun{states(run, "cancelled/1", "cancelled/1", "in_progress/2", "in_progress/2", "success/2")}
+			},
+			want: again + green + "kvm.yml passed on %[1]s: k9\nsha=%[1]s\n", ok: true, posts: []string{"runs/10/rerun"},
+		},
+		"the gate's, cancelled as it was waited for": {
+			setup: func(f *fixture) {
+				kvmPassed(f)
+				run := gate(f, "pending/1", "pending/1", "cancelled/1")
+				f.reruns[10] = [][]ciRun{states(run, "success/2")}
+			},
+			want: again + green + "kvm.yml passed on %[1]s: k9\nsha=%[1]s\n", ok: true, posts: []string{"runs/10/rerun"},
+		},
+		"the gate's, twice": {
+			setup: func(f *fixture) {
+				kvmPassed(f)
+				run := gate(f, "cancelled/1")
+				f.reruns[10] = [][]ciRun{states(run, "in_progress/2", "in_progress/2", "cancelled/2"), states(run, "cancelled/2", "cancelled/2", "success/3")}
+			},
+			want: again + again + green + "kvm.yml passed on %[1]s: k9\nsha=%[1]s\n", ok: true, posts: []string{"runs/10/rerun", "runs/10/rerun"},
+		},
+		"the gate's of the events asked for, and not a push's": {
+			setup: func(f *fixture) {
+				kvmPassed(f)
+				run := gate(f, "cancelled/1")
+				run.Event = "repository_dispatch"
+				f.newer = []ciRun{{ID: 11, HeadSHA: f.main[0], Event: "push", Status: "completed", Conclusion: "cancelled", URL: "u11"}, run}
+				f.then[10], f.reruns[10] = states(run, "cancelled/1"), [][]ciRun{states(run, "success/2")}
+			},
+			events: "repository_dispatch",
+			want:   again + green + "kvm.yml passed on %[1]s: k9\nsha=%[1]s\n", ok: true, posts: []string{"runs/10/rerun"},
+		},
+		"the gate's, which then fails": {
+			setup: func(f *fixture) {
+				kvmPassed(f)
+				run := gate(f, "cancelled/1")
+				f.reruns[10] = [][]ciRun{states(run, "failure/2")}
+			},
+			want: again + "::error::ci.yml did not pass on %[1]s's tree (failure): u10\nkvm.yml passed on %[1]s: k9\n", posts: []string{"runs/10/rerun"},
+		},
+		"kvm.yml's, which it dispatched": {
+			setup: func(f *fixture) {
+				gate(f, "success/1")
+				f.dispatched, f.dispatchedOn = "cancelled", f.main[0]
+				f.reruns[99] = [][]ciRun{states(ciRun{ID: 99, HeadSHA: f.main[0], Event: "workflow_dispatch", URL: "k99"}, "in_progress/2", "success/2")}
+			},
+			want: "kvm.yml has no answer on %[1]s: dispatched on main, waiting for it up to 1m0s\n" +
+				"kvm.yml was cancelled on %[1]s before it answered: run again, waiting for it up to 1m0s: k99\n" +
+				green + "kvm.yml passed on %[1]s: k99\nsha=%[1]s\n", ok: true, posts: []string{"workflows/kvm.yml/dispatches", "runs/99/rerun"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			fastPoll(t)
+			t.Setenv("GH_DISPATCH_TOKEN", "app")
+			f.dispatchToken = "app"
+			tc.setup(f)
+			var err error
+			out := stdout(t, func() {
+				err = run(soon(t), []string{"release", "-sha", f.main[0], "-events", cmp.Or(tc.events, "workflow_dispatch,push"), "-wait", "1m"})
+			})
+			assert.Equal(t, fmt.Sprintf(tc.want, f.main[0]), out)
+			assert.Equal(t, tc.posts, f.posts)
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, errRefused)
+		})
+	}
+}
+
+// Without -wait a cancelled run is not run again, and the refusal says that it was cancelled. A run
+// GitHub does not run again stops the release with what it said.
+func TestReleaseRefusesACancelledRunItCannotRunAgain(t *testing.T) {
+	f := setup(t)
+	fastPoll(t)
+	f.kvm = []ciRun{{ID: 9, HeadSHA: f.main[1], Event: "push", Status: "completed", Conclusion: "cancelled", URL: "k9"}}
+	var err error
+	out := stdout(t, func() { err = run(t.Context(), []string{"release", "-sha", f.main[1]}) })
+	require.ErrorIs(t, err, errRefused)
+	assert.Equal(t, "ci.yml passed on "+f.main[1]+"'s tree: u4\n::error::kvm.yml was cancelled on "+f.main[1]+" before it answered: k9\n", out)
+	assert.Empty(t, f.posts)
+
+	stdout(t, func() { err = run(soon(t), []string{"release", "-sha", f.main[1], "-wait", "1m"}) })
+	require.ErrorContains(t, err, "403")
+	require.ErrorContains(t, err, "no re-run of it is asked in these tests")
+}
+
+// ciOf is ci.yml's runs as the API filters them: status=success is the passed runs, status=completed
+// every finished one, and head_sha that commit's own, of which per_page is how many of the newest.
+func (f *fixture) ciOf(query url.Values) []ciRun {
+	var runs []ciRun
+	status, sha := query.Get("status"), query.Get("head_sha")
+	for _, run := range append(slices.Clone(f.newer), []ciRun{
+		{ID: 6, HeadSHA: f.main[0], HeadBranch: "main", Event: "schedule", Status: "completed", Conclusion: "failure", URL: "u6"},
+		{ID: 5, HeadSHA: "elsewhere", Event: "schedule", Status: "completed", Conclusion: "cancelled", URL: "u5"},
+		{ID: 4, HeadSHA: f.pr, Event: "workflow_dispatch", Status: "completed", Conclusion: "success", URL: "u4"},
+		{ID: 3, HeadSHA: f.main[2], Event: "schedule", Status: "completed", Conclusion: "success", URL: "u3"},
+	}...) {
+		if run = f.now(run); (status == "" || run.Status == status || run.Conclusion == status) && (sha == "" || run.HeadSHA == sha) {
+			runs = append(runs, run)
+		}
+	}
+	if n, err := strconv.Atoi(query.Get("per_page")); err == nil && n < len(runs) {
+		runs = runs[:n]
+	}
+	return runs
 }
 
 // kvmRuns is kvm.yml's runs at this ask: the dispatched run once f.lag asks have passed, then
@@ -859,15 +1112,38 @@ func (f *fixture) kvmOn(sha string) []ciRun {
 	var runs []ciRun
 	for _, run := range f.kvmRuns() {
 		if sha == "" || run.HeadSHA == sha {
-			runs = append(runs, run)
+			runs = append(runs, f.now(run))
 		}
 	}
 	return runs
 }
 
+// now is run as this ask lists it: the next of its states in f.then, and its last one after them.
+func (f *fixture) now(run ciRun) ciRun {
+	states := f.then[run.ID]
+	if len(states) == 0 {
+		return run
+	}
+	if len(states) > 1 {
+		f.then[run.ID] = states[1:]
+	}
+	return states[0]
+}
+
 // dispatchAPI answers a dispatch of kvm.yml, whose run f.later holds until f.lag asks have passed,
-// and of ci.yml, taken only when f.ciSkips. False for anything else.
+// and of ci.yml, taken only when f.ciSkips; and a run asked for again, one of f.reruns. False for
+// anything else.
 func (f *fixture) dispatchAPI(w http.ResponseWriter, r *http.Request) bool {
+	var again int64
+	if _, err := fmt.Sscanf(r.URL.Path, "/repos/o/r/actions/runs/%d/rerun", &again); err == nil {
+		if r.Method != http.MethodPost || len(f.reruns[again]) == 0 {
+			http.Error(w, "no re-run of it is asked in these tests", http.StatusForbidden)
+			return true
+		}
+		f.then[again], f.reruns[again] = f.reruns[again][0], f.reruns[again][1:]
+		w.WriteHeader(http.StatusCreated)
+		return true
+	}
 	switch r.URL.Path {
 	case "/repos/o/r/actions/workflows/kvm.yml/dispatches":
 		// The run a dispatch starts, already finished as f.dispatched says. Anything but a POST

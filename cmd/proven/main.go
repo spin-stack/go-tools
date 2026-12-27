@@ -10,7 +10,7 @@
 //	go tool proven tests     every test the runs that answer for the commit logged, as JSON
 //
 // The repository is -repo or $GITHUB_REPOSITORY, the commit -sha or $GITHUB_SHA or HEAD, the token
-// $GH_TOKEN or $GITHUB_TOKEN, the API $GITHUB_API_URL or github.com's. release dispatches with
+// $GH_TOKEN or $GITHUB_TOKEN, the API $GITHUB_API_URL or github.com's. release starts runs with
 // $GH_DISPATCH_TOKEN when it is set. The gate is -workflow, ci.yml by default, and answers for a
 // tree by its runs on a schedule or a dispatch (-events).
 package main
@@ -84,7 +84,7 @@ func run(ctx context.Context, argv []string) error {
 	limit := fs.Int("limit", 40, "how many of the newest runs are asked")
 	ref := fs.String("ref", os.Getenv("GITHUB_REF"), "base: the run's ref; a run not on -main is of its branch against main")
 	mainBranch := fs.String("main", "main", "base: the branch whose history is the base's; release: the ref a missing answer is dispatched on")
-	wait := fs.Duration("wait", 0, "release: dispatch each workflow with no answer on the commit and wait this long for the answers; 0 refuses at once")
+	wait := fs.Duration("wait", 0, "release: wait this long for the answers the commit has not yet, running a cancelled run again and dispatching a workflow with none; 0 refuses at once")
 	depth := fs.Int("depth", 200, "base: how far back in main's first-parent history a passed run is looked for") // mutate-exempt: a default, as deep as a day on main goes
 	also := fs.String("also", "kvm.yml", "release: the workflow that runs on every push to main, asked of the commit itself; empty is none")
 	jobs := fs.String("jobs", "e2e-verify", "times: the jobs whose logs hold the tests' times, by the start of their name")
@@ -358,11 +358,10 @@ func said(v proven.Verdict, sha string) error {
 }
 
 // waitFor refuses the commit asked about unless the gates passed on it, each refusal said for the
-// workflow's log. Given wait, it first makes the answers that are missing: each workflow with none
-// on the commit is dispatched on mainBranch, once, and the verdict is asked again when that run
-// and any run of also still going have finished, until wait is up. A run that failed is never
-// dispatched again; one that failed while it was waited on is given rerun to be run again, as its
-// next attempt.
+// workflow's log. Given wait, it waits for a run of either still going, and makes the answers that
+// are missing and that none is on its way to give (askMissing), until wait is up. A run that failed
+// is never asked for again; one that failed while it was waited on is given rerun to be run again,
+// as its next attempt.
 func waitFor(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, workflow string, events []string, limit int, also string, ran []string, mainBranch string, wait, rerun time.Duration) error {
 	tree, err := trees(ctx, sha)
 	if err != nil {
@@ -370,29 +369,39 @@ func waitFor(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, wor
 	}
 	commit := proven.Commit{SHA: sha, Tree: tree}
 	deadline := time.Now().Add(wait)
-	// Each workflow dispatched: the runs it had on the commit before, so its new one is told apart.
-	before := map[string]map[int64]bool{}
+	// Each workflow asked for: the runs it had on the commit before, so its new one is told apart.
+	before := map[string]map[int64]int{}
 	// What had failed at the first ask, which nothing waited on; and since when the verdict has
 	// refused for a run that failed later, zero while something is still coming.
 	var failedFirst []string
 	var asked bool
 	var refusedSince time.Time
 	round := func() (proven.Verdict, bool, error) {
-		// Before the verdict: a run that finishes between the two is then in the verdict, rather
-		// than done and still missing from it.
-		done := map[string]bool{}
-		for w, seen := range before {
-			d, err := dispatchedDone(ctx, gh, w, sha, limit, seen)
+		// Each workflow's runs on the commit are read once, for the verdict and for what was asked
+		// for: a run that finishes between two asks would be over in one and missing from the other.
+		own := map[string][]proven.Run{}
+		for _, w := range []string{workflow, also} {
+			if w == "" {
+				continue
+			}
+			runs, err := gh.Runs(ctx, w, onCommit(sha), limit)
 			if err != nil {
 				return proven.Verdict{}, false, err
 			}
-			done[w] = d
+			own[w] = runs
 		}
-		runs, err := gh.Runs(ctx, workflow, completed, limit)
+		// Of any status: one that is not over is an answer too, on its way. A run again keeps its
+		// place by when it was first made, so the commit's own may be behind the newest.
+		runs, err := gh.Runs(ctx, workflow, nil, limit)
 		if err != nil {
 			return proven.Verdict{}, false, err
 		}
-		v, err := verdict(ctx, gh, trees, commit, runs, workflow, events, limit, also, ran)
+		for _, r := range own[workflow] {
+			if !slices.ContainsFunc(runs, func(x proven.Run) bool { return x.ID == r.ID }) {
+				runs = append(runs, r)
+			}
+		}
+		v, err := verdict(ctx, gh, trees, commit, runs, workflow, events, also, own[also], ran)
 		if err != nil {
 			return proven.Verdict{}, false, err
 		}
@@ -402,7 +411,7 @@ func waitFor(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, wor
 		if wait <= 0 || v.OK { // mutate-exempt: a wait of a nanosecond is no wait anyone asks for
 			return v, false, nil
 		}
-		waiting, err := dispatchMissing(ctx, gh, v, before, done, sha, mainBranch, limit, wait)
+		waiting, err := askMissing(ctx, gh, v, own, before, workflow, events, sha, mainBranch, wait)
 		return v, waiting, err
 	}
 	for {
@@ -439,30 +448,76 @@ func pause(ctx context.Context) error {
 	}
 }
 
-// dispatchMissing dispatches each workflow v is missing that was not dispatched yet, recording in
-// before its runs on the commit until then, and says whether an answer is still coming: a run of
-// also still going, a dispatch just made, or a dispatched run not finished.
-func dispatchMissing(ctx context.Context, gh proven.GitHub, v proven.Verdict, before map[string]map[int64]bool, done map[string]bool, sha, mainBranch string, limit int, wait time.Duration) (bool, error) {
+// askMissing asks for a run of each workflow v is missing that was not asked for yet, recording in
+// before its runs on the commit until then, and says whether an answer is still coming: a run still
+// going, or one asked for that is not over. One that was cancelled before it answered is run again,
+// as often as that happens: a dispatch would be of wherever mainBranch is by now, and a run on it
+// waits in the one place that the next merge's takes. With none to run again, it is dispatched.
+func askMissing(ctx context.Context, gh proven.GitHub, v proven.Verdict, own map[string][]proven.Run, before map[string]map[int64]int, workflow string, events []string, sha, mainBranch string, wait time.Duration) (bool, error) {
 	waiting := v.Running
 	for _, w := range v.Missing {
-		if _, sent := before[w]; sent {
-			// Its run finished and it is still missing: the run answered nothing (a gate on main
-			// that skipped its lanes again), and waiting more changes nothing.
-			waiting = waiting || !done[w]
-			continue
+		if had, sent := before[w]; sent {
+			r := since(own[w], had)
+			if !r.Over() {
+				waiting = true
+				continue
+			}
+			if !r.Cancelled() {
+				// Its run is over and it is still missing: the run answered nothing (a gate on main
+				// that skipped its lanes again), and waiting more changes nothing.
+				continue
+			}
 		}
-		seen, err := runsOn(ctx, gh, w, sha, limit)
-		if err != nil {
-			return false, err
+		answering := pushed
+		if w == workflow {
+			answering = events
 		}
-		if err := gh.Dispatch(ctx, w, mainBranch); err != nil {
-			return false, err
+		if i := slices.IndexFunc(own[w], of(answering)); i >= 0 && own[w][i].Cancelled() {
+			if err := gh.Rerun(ctx, own[w][i].ID); err != nil {
+				return false, err
+			}
+			fmt.Printf("%s was cancelled on %s before it answered: run again, waiting for it up to %s: %s\n", w, sha, wait, own[w][i].URL)
+		} else {
+			if err := gh.Dispatch(ctx, w, mainBranch); err != nil {
+				return false, err
+			}
+			fmt.Printf("%s has no answer on %s: dispatched on %s, waiting for it up to %s\n", w, sha, mainBranch, wait)
 		}
-		before[w] = seen
-		fmt.Printf("%s has no answer on %s: dispatched on %s, waiting for it up to %s\n", w, sha, mainBranch, wait)
+		before[w] = attempts(own[w])
 		waiting = true
 	}
 	return waiting, nil
+}
+
+// pushed is the events whose runs of also answer for a commit of main.
+var pushed = []string{"push", "workflow_dispatch"}
+
+// of is a run of one of events.
+func of(events []string) func(proven.Run) bool {
+	return func(r proven.Run) bool { return slices.Contains(events, r.Event) }
+}
+
+// attempts is each of runs, by its id, at the attempt it is at.
+func attempts(runs []proven.Run) map[int64]int {
+	at := map[int64]int{}
+	for _, r := range runs {
+		at[r.ID] = r.Attempt
+	}
+	return at
+}
+
+// since is the newest of runs that is not as it was in had: a run made since, or one of those run
+// again. For the few seconds that GitHub takes to list what it was asked for it is no run, which is
+// not over either.
+func since(runs []proven.Run, had map[int64]int) proven.Run {
+	i := slices.IndexFunc(runs, func(r proven.Run) bool {
+		attempt, was := had[r.ID]
+		return !was || r.Attempt > attempt
+	})
+	if i < 0 {
+		return proven.Run{}
+	}
+	return runs[i]
 }
 
 // poll is how often release asks again while it waits: a lane takes minutes, and every ask is a
@@ -487,7 +542,13 @@ func passed(ctx context.Context, gh proven.GitHub, trees proven.Trees, sha, work
 		return proven.Commit{}, proven.Verdict{}, err
 	}
 	for i, c := range history {
-		v, err := verdict(ctx, gh, trees, c, runs, workflow, events, limit, also, ran)
+		var alsoRuns []proven.Run
+		if also != "" {
+			if alsoRuns, err = gh.Runs(ctx, also, onCommit(c.SHA), limit); err != nil {
+				return proven.Commit{}, proven.Verdict{}, err
+			}
+		}
+		v, err := verdict(ctx, gh, trees, c, runs, workflow, events, also, alsoRuns, ran)
 		if err != nil {
 			return proven.Commit{}, proven.Verdict{}, err
 		}
@@ -513,59 +574,25 @@ func commits(n int) string {
 	return fmt.Sprintf("%d commits", n)
 }
 
-// verdict is the release's verdict for one commit now: the gate's answer for its tree (proof, over
-// the gate's completed runs, which the caller asks for), and also's runs on the commit itself from
-// a push or a dispatch.
-func verdict(ctx context.Context, gh proven.GitHub, trees proven.Trees, c proven.Commit, runs []proven.Run, workflow string, events []string, limit int, also string, ran []string) (proven.Verdict, error) {
+// verdict is the release's verdict for one commit now: the gate's answer for its tree among runs
+// (proof), or the run that will give one, and also's of alsoRuns, its runs on the commit itself,
+// that a push or a dispatch made.
+func verdict(ctx context.Context, gh proven.GitHub, trees proven.Trees, c proven.Commit, runs []proven.Run, workflow string, events []string, also string, alsoRuns []proven.Run, ran []string) (proven.Verdict, error) {
 	answer, found, left, err := proof(ctx, gh, runs, c.SHA, c.Tree, events, trees, ran)
 	if err != nil {
 		return proven.Verdict{}, err
 	}
-	var alsoRuns []proven.Run
-	if also != "" {
-		all, err := gh.Runs(ctx, also, onCommit(c.SHA), limit)
-		if err != nil {
-			return proven.Verdict{}, err
-		}
-		for _, r := range all {
-			if r.Event == "push" || r.Event == "workflow_dispatch" {
-				alsoRuns = append(alsoRuns, r)
-			}
-		}
+	if found && left == "" {
+		// Only a run newer than the one that failed says more than it, and none than one that passed.
+		runs = runs[:slices.IndexFunc(runs, func(r proven.Run) bool { return r.ID == answer.ID })]
 	}
-	return proven.Judge(c.SHA, workflow, answer, found, left, also, alsoRuns), nil
+	going, _ := proven.Going(ctx, runs, c.SHA, c.Tree, events, trees)
+	alsoRuns = slices.DeleteFunc(slices.Clone(alsoRuns), func(r proven.Run) bool { return !of(pushed)(r) })
+	return proven.Judge(c.SHA, workflow, answer, found, left, going, also, alsoRuns), nil
 }
 
 // onCommit is the runs query for the commit's own runs.
 func onCommit(sha string) url.Values { return url.Values{"head_sha": {sha}} }
-
-// runsOn is the ids of workflow's runs on the commit, whatever their state.
-func runsOn(ctx context.Context, gh proven.GitHub, workflow, sha string, limit int) (map[int64]bool, error) {
-	runs, err := gh.Runs(ctx, workflow, onCommit(sha), limit)
-	if err != nil {
-		return nil, err
-	}
-	ids := map[int64]bool{}
-	for _, r := range runs {
-		ids[r.ID] = true
-	}
-	return ids, nil
-}
-
-// dispatchedDone is whether the run a dispatch started on the commit - one not among seen - has
-// finished. None yet is not done: GitHub lists a dispatched run a few seconds after the dispatch.
-func dispatchedDone(ctx context.Context, gh proven.GitHub, workflow, sha string, limit int, seen map[int64]bool) (bool, error) {
-	runs, err := gh.Runs(ctx, workflow, onCommit(sha), limit)
-	if err != nil {
-		return false, err
-	}
-	for _, r := range runs {
-		if !seen[r.ID] {
-			return r.Status == "completed", nil
-		}
-	}
-	return false, nil
-}
 
 // times is each test's time from the newest of the last limit runs that passed whose jobs' logs
 // have any: a run proven by another ran no lane, and its logs name no test.

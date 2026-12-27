@@ -57,6 +57,35 @@ func TestTheAnswerIsTheNewestRunThatFinishedOnTheTree(t *testing.T) {
 	}
 }
 
+// The run that will answer for a commit is the newest that is not over, on the commit or on its
+// tree, of the events asked; one that is over is none, and nor is one whose head is gone.
+func TestTheRunStillGoingIsTheNewestThatIsNotOver(t *testing.T) {
+	known := trees(map[string]string{"pr1": "t1", "main1": "t1", "main0": "t0"})
+	runs := []proven.Run{
+		{ID: 9, HeadSHA: "pr1", Event: "schedule", Status: "completed", Conclusion: "cancelled"},
+		{ID: 8, HeadSHA: "pr1", Event: "push", Status: "in_progress"},
+		{ID: 7, HeadSHA: "gone", Event: "schedule", Status: "queued"},
+		{ID: 6, HeadSHA: "pr1", Event: "workflow_dispatch", Status: "pending"},
+		{ID: 5, HeadSHA: "main1", Event: "schedule", Status: "in_progress"},
+		{ID: 4, HeadSHA: "main0", Event: "schedule", Status: "completed", Conclusion: "success"},
+	}
+	for name, tc := range map[string]struct {
+		sha, tree string
+		want      int64
+		found     bool
+	}{
+		"by tree":              {sha: "main1", tree: "t1", want: 6, found: true},
+		"by the commit itself": {sha: "gone", tree: "t9", want: 7, found: true},
+		"none on the tree":     {sha: "main0", tree: "t0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run, found := proven.Going(t.Context(), runs, tc.sha, tc.tree, events, known)
+			assert.Equal(t, tc.found, found)
+			assert.Equal(t, tc.want, run.ID)
+		})
+	}
+}
+
 // The base of a run on main is the newest of main's commits that a run which passed ran on, by
 // its sha or by its tree, and the run that did. Main's head itself is proven. A pull request's
 // head rebased onto an unmoved main merges as the same tree, so its run answers for the merge
@@ -113,14 +142,20 @@ func TestTheBaseIsTheNewestOfMainARunPassedOn(t *testing.T) {
 
 // A release is refused unless the gate passed on the commit's tree and the second workflow's
 // newest run on the commit passed: each refusal says which and why for the workflow's log, and
-// a pass says which run. Without a second workflow, the gate alone answers.
+// a pass says which run. A run of either still going is waited for, whatever an older one said, but
+// one that passed. A cancelled run says nothing, and the one before it is asked. Without a second
+// workflow, the gate alone answers.
 func TestARelease(t *testing.T) {
+	going := proven.Run{Status: "pending", URL: "ci-run"}
+	kvmPassed := []proven.Run{{Status: "completed", Conclusion: "success", URL: "kvm-ok"}}
+	stillRunning := proven.Verdict{Running: true, Lines: []string{"::error::ci.yml is still running on abc's tree (pending): release once it has passed: ci-run", "kvm.yml passed on abc: kvm-ok"}}
 	passed := proven.Run{Conclusion: "success", Status: "completed", URL: "ci-ok"}
 	failed := proven.Run{Conclusion: "failure", Status: "completed", URL: "ci-no"}
 	for name, tc := range map[string]struct {
 		answer proven.Run
 		found  bool
 		left   string
+		going  proven.Run
 		also   string
 		runs   []proven.Run
 		want   proven.Verdict
@@ -144,6 +179,32 @@ func TestARelease(t *testing.T) {
 			runs: []proven.Run{{Status: "completed", Conclusion: "success", URL: "kvm-ok"}},
 			want: proven.Verdict{Failed: []string{"ci.yml"}, Lines: []string{"::error::ci.yml did not pass on abc's tree (failure): ci-no", "kvm.yml passed on abc: kvm-ok"}},
 		},
+		"the gate is still running": {going: going, also: "kvm.yml", runs: kvmPassed, want: stillRunning},
+		"the gate is still running after a pass that left a lane out": {
+			answer: passed, found: true, left: "checks", going: going, also: "kvm.yml", runs: kvmPassed, want: stillRunning,
+		},
+		"the gate is still running after a failure": {
+			answer: failed, found: true, going: going, also: "kvm.yml", runs: kvmPassed, want: stillRunning,
+		},
+		"the gate is still running after a pass": {
+			answer: passed, found: true, going: going,
+			want: proven.Verdict{OK: true, Lines: []string{"ci.yml passed on abc's tree: ci-ok"}},
+		},
+		"the second was cancelled": {
+			answer: passed, found: true, also: "kvm.yml",
+			runs: []proven.Run{{Status: "completed", Conclusion: "cancelled", URL: "kvm-cut"}, {Status: "completed", Conclusion: "cancelled", URL: "kvm-cut0"}},
+			want: proven.Verdict{Missing: []string{"kvm.yml"}, Lines: []string{"ci.yml passed on abc's tree: ci-ok", "::error::kvm.yml was cancelled on abc before it answered: kvm-cut"}},
+		},
+		"the second passed, and one after it was cancelled": {
+			answer: passed, found: true, also: "kvm.yml",
+			runs: append([]proven.Run{{Status: "completed", Conclusion: "cancelled", URL: "kvm-cut"}}, kvmPassed...),
+			want: proven.Verdict{OK: true, Lines: []string{"ci.yml passed on abc's tree: ci-ok", "kvm.yml passed on abc: kvm-ok"}},
+		},
+		"the second failed, and one after it was cancelled": {
+			answer: passed, found: true, also: "kvm.yml",
+			runs: []proven.Run{{Status: "completed", Conclusion: "cancelled", URL: "kvm-cut"}, {Status: "completed", Conclusion: "failure", URL: "kvm-no"}},
+			want: proven.Verdict{Failed: []string{"kvm.yml"}, Lines: []string{"ci.yml passed on abc's tree: ci-ok", "::error::kvm.yml did not pass on abc (failure): kvm-no"}},
+		},
 		"the second never ran": {
 			answer: passed, found: true, also: "kvm.yml",
 			want: proven.Verdict{Missing: []string{"kvm.yml"}, Lines: []string{"ci.yml passed on abc's tree: ci-ok", "::error::kvm.yml never ran on abc from a push to main: a release is made from a commit main tested"}},
@@ -164,7 +225,7 @@ func TestARelease(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, proven.Judge("abc", "ci.yml", tc.answer, tc.found, tc.left, tc.also, tc.runs))
+			assert.Equal(t, tc.want, proven.Judge("abc", "ci.yml", tc.answer, tc.found, tc.left, tc.going, tc.also, tc.runs))
 		})
 	}
 }
