@@ -124,6 +124,11 @@ func TestAPackageNoRootImportsIsAFinding(t *testing.T) {
 	if strings.Join(got, " ") != "package . package cmd/proxyish package internal/b" {
 		t.Errorf("got %v", got)
 	}
+	// A dependency of the same path as ours is not ours: the standard library has internal/b too.
+	got = deadgate.Unimported(all, append(deps, "internal/b", "other/cmd/proxyish", "."), "m", []string{"cmd/proxy"})
+	if strings.Join(got, " ") != "package . package cmd/proxyish package internal/b" {
+		t.Errorf("with the standard library's, got %v", got)
+	}
 }
 
 // The roots are every main package but the skipped, as go is given them.

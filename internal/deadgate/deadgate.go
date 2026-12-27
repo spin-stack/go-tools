@@ -138,17 +138,18 @@ func Symbols(out, module string, skipped []string) []string {
 // Unimported is every package of all no root depends on, as `package <path>` lines: coarse on
 // purpose - at this granularity the answer is "nothing links this at all", which is a different
 // and blunter statement than "this function is unreachable", and the one deadcode cannot make,
-// since a package no binary imports is not in the program it reads. A skipped binary and the
-// packages under it are outside the gate here as well.
+// since a package no binary imports is not in the program it reads. A package is imported by its
+// whole path: the standard library has an internal/nettest, and a binary that links it links none of
+// ours. A skipped binary and the packages under it are outside the gate here as well.
 func Unimported(all, deps []string, module string, skipped []string) []string {
 	imported := map[string]bool{}
 	for _, d := range deps {
-		imported[rel(d, module)] = true
+		imported[d] = true
 	}
 	var out []string
 	for _, p := range all {
 		r := rel(p, module)
-		if imported[r] || slices.ContainsFunc(skipped, func(s string) bool { return r == s || strings.HasPrefix(r, s+"/") }) {
+		if imported[p] || slices.ContainsFunc(skipped, func(s string) bool { return r == s || strings.HasPrefix(r, s+"/") }) {
 			continue
 		}
 		out = append(out, "package "+r)
