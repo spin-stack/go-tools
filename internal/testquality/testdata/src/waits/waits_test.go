@@ -4,6 +4,7 @@ package waits
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -69,6 +70,21 @@ func TestSleepsAfterALoop(t *testing.T) {
 	if t.Name() == "" {
 		t.Fatal("named")
 	}
+}
+
+// The clock of a synctest bubble is the test's own, and a sleep on it takes no time. Beside the bubble the
+// machine's clock is back.
+func TestSleepsInABubbleAndBesideIt(t *testing.T) {
+	time.Sleep(time.Second) // want `TestSleepsInABubbleAndBesideIt sleeps 1s`
+	synctest.Test(t, func(t *testing.T) {
+		go func() { time.Sleep(time.Minute) }()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if t.Name() == "" {
+			t.Fatal("named")
+		}
+	})
+	time.Sleep(2 * time.Second) // want `TestSleepsInABubbleAndBesideIt sleeps 2s`
 }
 
 // A helper's sleep is the helper's: a helper named by many tests is one line to fix.
