@@ -215,20 +215,26 @@ type longSleep struct {
 
 // longSleeps is every time.Sleep in fn whose duration is a constant of a second or more and that
 // is not inside a loop: a loop that sleeps looks again, which is a wait for a condition, with the
-// loop's own bound. Under a second paces anything, and a duration the test computes is not a
-// number to judge here. A helper's sleep is the helper's, not every caller's.
+// loop's own bound. Nor is one in the function handed to synctest.Test counted: the clock there is
+// the test's own, which moves once nothing else can, so the sleep takes no time and is not beaten by
+// a loaded machine. Under a second paces anything, and a duration the test computes is not a number
+// to judge here. A helper's sleep is the helper's, not every caller's.
 func longSleeps(pass *analysis.Pass, fn *ast.FuncDecl) []longSleep {
-	var loops []ast.Node
+	var exempt []ast.Node
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		switch n.(type) {
+		switch n := n.(type) {
 		case *ast.ForStmt, *ast.RangeStmt:
-			loops = append(loops, n)
+			exempt = append(exempt, n)
+		case *ast.CallExpr:
+			if isFromPackage(pass, n, map[string]bool{"testing/synctest": true}) {
+				exempt = append(exempt, n)
+			}
 		}
 		return true
 	})
-	inLoop := func(pos token.Pos) bool {
-		for _, l := range loops {
-			if l.Pos() <= pos && pos < l.End() {
+	isExempt := func(pos token.Pos) bool {
+		for _, e := range exempt {
+			if e.Pos() <= pos && pos < e.End() {
 				return true
 			}
 		}
@@ -237,7 +243,7 @@ func longSleeps(pass *analysis.Pass, fn *ast.FuncDecl) []longSleep {
 	var found []longSleep
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) != 1 || inLoop(call.Pos()) {
+		if !ok || len(call.Args) != 1 || isExempt(call.Pos()) {
 			return true
 		}
 		sel, ok := call.Fun.(*ast.SelectorExpr)
