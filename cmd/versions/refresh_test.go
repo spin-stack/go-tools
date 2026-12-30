@@ -18,6 +18,7 @@ import (
 
 	retrying "github.com/spin-stack/go-tools/internal/fetch"
 	"github.com/spin-stack/go-tools/internal/gittest"
+	"github.com/spin-stack/go-tools/versions/upstream"
 )
 
 // TestMain fences the git refresh runs: a mutant that loses its way finds no repository, rather
@@ -27,7 +28,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func today() string { return time.Now().UTC().Format("20060102") + "T000000Z" }
+func today() string { return upstream.Settled(time.Now()) }
 
 // refreshFile is an entry behind, one moved with it, and one at its newest: none reaches the
 // network to know it.

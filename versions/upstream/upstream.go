@@ -90,13 +90,20 @@ func newest(ctx context.Context, v *versions.Versions, e versions.Entry) (string
 	case "launchpad":
 		return launchpadSource(ctx, arg)
 	case "today":
-		return time.Now().UTC().Format("20060102") + "T000000Z", nil
+		return Settled(time.Now()), nil
 	case "follows":
 		return "", fmt.Errorf("%w: %s", errFollows, arg)
 	case "with":
 		return newestWith(ctx, v, e)
 	}
 	return "", fmt.Errorf("versions: %s tracks %q, which check does not know", e.Name, e.Track)
+}
+
+// Settled is the newest day whose files are pinned at now: two midnights back. snapshot.debian.org
+// takes in what it was given for a day during the next one, so an index of midnight that was pinned
+// that same day had another SHA-256 by the evening, and a release of spin could not be installed.
+func Settled(now time.Time) string {
+	return now.UTC().AddDate(0, 0, -2).Format("20060102") + "T000000Z"
 }
 
 // resolve is the pin of e at version: an image's digest, a tag's or a branch's commit, a
