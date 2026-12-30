@@ -29,7 +29,7 @@ import (
 // file it answers has it; the entry v holds is left as it was.
 func TestABumpIsToTheVersionGivenOrTheNewest(t *testing.T) {
 	raw := []byte("- name: debian-snapshot\n  kind: date\n  version: 20260101T000000Z\n  track: today\n")
-	today := time.Now().UTC().Format("20060102") + "T000000Z"
+	today := Settled(time.Now())
 	for _, tc := range []struct{ given, want string }{
 		{"20260202T000000Z", "20260202T000000Z"},
 		{"", today},
@@ -941,5 +941,17 @@ func TestAKernelCandidateFollowsItsSeries(t *testing.T) {
 	}
 	if _, err := kernelSeries("7.4-rc4", []kernelRelease{{"7.6-rc1", "mainline"}, {"7.5.3", "stable"}}); !errors.Is(err, errSeriesOver) {
 		t.Errorf("a candidate of a series no longer listed: %v", err)
+	}
+}
+
+func TestADayIsPinnedOnceItsArchiveIsDoneWithIt(t *testing.T) {
+	for now, want := range map[time.Time]string{
+		time.Date(2026, 12, 30, 17, 16, 4, 0, time.UTC):                                "20261228T000000Z",
+		time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC):                                    "20261230T000000Z",
+		time.Date(2026, 12, 30, 22, 0, 0, 0, time.FixedZone("three behind", -3*60*60)): "20261229T000000Z",
+	} {
+		if got := Settled(now); got != want {
+			t.Errorf("at %s: %s, want %s", now, got, want)
+		}
 	}
 }

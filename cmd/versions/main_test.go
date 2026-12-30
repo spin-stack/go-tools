@@ -201,7 +201,7 @@ func TestABumpSaysEveryEntryItMoved(t *testing.T) {
 	assert.Equal(t, "20270101T000000Z", mirror.Version)
 
 	// Named alone, the newest its track finds; named with a version and one word more, refused.
-	today := time.Now().UTC().Format("20060102") + "T000000Z"
+	today := upstream.Settled(time.Now())
 	out = stdout(t, func() { err = run(t.Context(), []string{"bump", "-file", file, "snapshot"}) })
 	require.NoError(t, err)
 	assert.Contains(t, out, "mirror: 20270101T000000Z  -> "+today)
