@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +62,16 @@ type retry struct {
 // tried again.
 func Read(ctx context.Context, url string, read func(io.Reader) error) error {
 	return standard.read(ctx, url, read)
+}
+
+// JSON decodes url's body into into, once all of it has arrived: an attempt cut short leaves
+// nothing there.
+func JSON(ctx context.Context, url string, into any) error {
+	var raw json.RawMessage
+	if err := Read(ctx, url, func(body io.Reader) error { return json.NewDecoder(body).Decode(&raw) }); err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
 }
 
 // Bytes is url's body, refused past limit bytes rather than cut there.
@@ -149,15 +160,25 @@ func (p retry) exists(ctx context.Context, url string) (bool, error) {
 	return ok, err
 }
 
+// StatusError is a status other than the one wanted, for a caller to which that status says
+// something: GitHub answers 409 for a repository with no commit.
+type StatusError struct {
+	Code int
+	said string
+}
+
+func (e *StatusError) Error() string { return e.said }
+
 // answered is the error for a status other than the one wanted, naming the host that gave it
 // when a redirect took the request elsewhere: a 504 from GitHub's release CDN is not one from
 // github.com.
 func answered(url string, resp *http.Response) error {
+	said := fmt.Sprintf("%s answered %s", url, resp.Status)
 	// url parses: the request made of it did, and the response is that request's, followed.
 	if asked, _ := neturl.Parse(url); resp.Request.URL.Host != asked.Host {
-		return fmt.Errorf("%s: %s answered %s", url, resp.Request.URL.Host, resp.Status)
+		said = fmt.Sprintf("%s: %s answered %s", url, resp.Request.URL.Host, resp.Status)
 	}
-	return fmt.Errorf("%s answered %s", url, resp.Status)
+	return &StatusError{Code: resp.StatusCode, said: said}
 }
 
 // try makes the request until use answers.
