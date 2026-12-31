@@ -26,6 +26,7 @@ func TestEachKindWritesACheckedBOM(t *testing.T) {
 	lock := write("apko.lock.json", `{"contents":{"packages":[{"name":"busybox","version":"1.37.0-r50","architecture":"x86_64"}]}}`)
 	pkgs := write("packages.txt", "bash 5.2 amd64\n")
 	db := write("installed", "P:musl\nV:1.2.5-r10\nA:x86_64\n\nP:gcc\nV:15.1.0-r0\nA:x86_64\n")
+	bun := write("bun.lock", `{"workspaces": {"": {"dependencies": {"react": "19.2.0"}}}, "packages": {"react": ["react@19.2.0", "", {}, "sha512-AAAA"]}}`)
 	pnpm := write("pnpm-lock.yaml", "importers:\n  .:\n    dependencies:\n      react:\n        version: 19.2.0\npackages:\n  react@19.2.0:\n    resolution: {integrity: sha512-AAAA}\nsnapshots:\n  react@19.2.0: {}\n")
 	pins := write("versions.yaml", "- name: snapshot\n  kind: date\n  version: 20261001T000000Z\n  track: today\n")
 	blob := write("bios.bin", "seabios")
@@ -42,6 +43,7 @@ func TestEachKindWritesACheckedBOM(t *testing.T) {
 		"dpkg":                {args: []string{"dpkg", "-distro", "ubuntu", pkgs}},
 		"apk":                 {args: []string{"apk", "-distro", "alpine", "-only", "musl", db}},
 		"pnpm":                {args: []string{"pnpm", pnpm}},
+		"bun":                 {args: []string{"bun", bun}},
 		"pins":                {args: []string{"pins", "-versions", pins, "snapshot"}},
 		"pins, patched":       {args: []string{"pins", "-versions", pins, "-patches", "snapshot=" + patchDir, "snapshot"}},
 		"patches of no dir":   {args: []string{"pins", "-versions", pins, "-patches", "snapshot=" + filepath.Join(dir, "none"), "snapshot"}, status: 2},
@@ -61,6 +63,7 @@ func TestEachKindWritesACheckedBOM(t *testing.T) {
 		"a binary not there":  {args: []string{"go", filepath.Join(dir, "none")}, status: 2},
 		"a broken lock":       {args: []string{"apko", write("broken.json", "{")}, status: 2},
 		"a broken listing":    {args: []string{"dpkg", "-distro", "ubuntu", write("broken.txt", "bash\n")}, status: 2},
+		"a broken bun lock":   {args: []string{"bun", write("broken.lock", "{")}, status: 2},
 		"a broken pnpm lock":  {args: []string{"pnpm", write("broken.yaml", "{")}, status: 2},
 		"no such kind":        {args: []string{"spdx", lock}, status: 2},
 		"an unknown flag":     {args: []string{"apko", "-format", "xml", lock}, status: 2},

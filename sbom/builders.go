@@ -8,9 +8,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -244,17 +246,124 @@ func Pnpm(raw []byte) ([]cdx.Component, error) {
 		if !ok {
 			return nil, fmt.Errorf("sbom: the pnpm lock resolves %s and has no package of it", pkg)
 		}
-		c := cdx.Component{Type: cdx.ComponentTypeLibrary, Name: name, Version: version, PackageURL: "pkg:npm/" + purlName(name) + "@" + version}
-		if alg, b64, ok := strings.Cut(p.Resolution.Integrity, "-"); ok && alg == "sha512" {
-			sum, err := base64.StdEncoding.DecodeString(b64)
-			if err != nil {
-				return nil, fmt.Errorf("sbom: %s's integrity: %w", pkg, err)
-			}
-			c.Hashes = &[]cdx.Hash{{Algorithm: cdx.HashAlgoSHA512, Value: hex.EncodeToString(sum)}}
+		c, err := npm(name, version, p.Resolution.Integrity)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// Bun is the packages a bun.lock's root project depends on to run, as Pnpm is a pnpm-lock.yaml's:
+// a peer a package needs is one of them, and one it can do without is not.
+func Bun(raw []byte) ([]cdx.Component, error) {
+	// The lock is JSON with commas after the last of a list, which YAML takes and encoding/json not.
+	var lock struct {
+		Workspaces map[string]struct {
+			Dependencies map[string]string `yaml:"dependencies"`
+		} `yaml:"workspaces"`
+		Packages map[string][]yaml.Node `yaml:"packages"`
+	}
+	if err := yaml.Unmarshal(raw, &lock); err != nil {
+		return nil, fmt.Errorf("sbom: the bun lock: %w", err)
+	}
+	root, ok := lock.Workspaces[""]
+	if !ok {
+		return nil, errors.New("sbom: the bun lock has no root project")
+	}
+	// A package is under its name, or under those of the packages it is nested in and its name, as
+	// node_modules would have it: a dependency is the nearest one up from who asks for it.
+	type need struct{ from, name string }
+	var todo []need
+	for name := range root.Dependencies {
+		todo = append(todo, need{"", name})
+	}
+	seen := map[string]bool{}
+	var out []cdx.Component
+	for len(todo) > 0 {
+		n := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		key := nearest(lock.Packages, n.from, n.name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		p, ok := lock.Packages[key]
+		if !ok {
+			return nil, fmt.Errorf("sbom: the bun lock has no package %s, which %q needs", n.name, n.from)
+		}
+		var asks struct {
+			Dependencies     map[string]string `yaml:"dependencies"`
+			PeerDependencies map[string]string `yaml:"peerDependencies"`
+			OptionalPeers    []string          `yaml:"optionalPeers"`
+		}
+		// name@version, the registry, what it asks for and its integrity: one from npm.
+		if len(p) != 4 {
+			return nil, fmt.Errorf("sbom: the bun lock's %s is not a package of a registry", key)
+		}
+		if err := p[2].Decode(&asks); err != nil {
+			return nil, fmt.Errorf("sbom: the bun lock's %s: %w", key, err)
+		}
+		for name := range asks.Dependencies {
+			todo = append(todo, need{key, name})
+		}
+		for name := range asks.PeerDependencies {
+			if !slices.Contains(asks.OptionalPeers, name) {
+				todo = append(todo, need{key, name})
+			}
+		}
+		pkg := p[0].Value
+		at := strings.LastIndex(pkg, "@")
+		if at <= 0 {
+			return nil, fmt.Errorf("sbom: %q is not name@version", pkg)
+		}
+		if seen["pkg "+pkg] {
+			continue
+		}
+		seen["pkg "+pkg] = true
+		c, err := npm(pkg[:at], pkg[at+1:], p[3].Value)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// nearest is the key in packages of the name that from, a key too, gets: nested in it, or in what it is
+// nested in, or in nothing.
+func nearest(packages map[string][]yaml.Node, from, name string) string {
+	if from == "" {
+		return name
+	}
+	if _, nested := packages[from+"/"+name]; nested {
+		return from + "/" + name
+	}
+	return nearest(packages, outer(from), name)
+}
+
+// outer is the package key is nested in, by its key in a bun.lock, and "" for one in none. A scope's
+// name has a slash of its own.
+func outer(key string) string {
+	in := path.Dir(key)
+	if strings.HasPrefix(path.Base(in), "@") {
+		in = path.Dir(in)
+	}
+	return strings.TrimPrefix(in, ".")
+}
+
+// npm is a package of npm's, by the hash its lockfile has of it.
+func npm(name, version, integrity string) (cdx.Component, error) {
+	c := cdx.Component{Type: cdx.ComponentTypeLibrary, Name: name, Version: version, PackageURL: "pkg:npm/" + purlName(name) + "@" + version}
+	if alg, b64, ok := strings.Cut(integrity, "-"); ok && alg == "sha512" {
+		sum, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return cdx.Component{}, fmt.Errorf("sbom: %s@%s's integrity: %w", name, version, err)
+		}
+		c.Hashes = &[]cdx.Hash{{Algorithm: cdx.HashAlgoSHA512, Value: hex.EncodeToString(sum)}}
+	}
+	return c, nil
 }
 
 // purlName is an npm name as a package URL writes it: a scope's @ escaped.

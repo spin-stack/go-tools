@@ -86,7 +86,7 @@ already answered, and mutate's base on a pull request and on a push.
 | whether the agent instructions still describe this tree | [refs](../refs/) |
 | whether the code calls a vulnerable function that has a fix | [vulngate](../vulngate/) |
 | where every pinned image, tarball and commit is, and which are out of date | [versions](../versions/) |
-| whether every package install is pnpm, through Socket Firewall | [sfw](../sfw/) |
+| whether every package install is pnpm or bun, through Socket Firewall | [sfw](../sfw/) |
 | whether every workflow step is a task a developer can run too | [taskgate](../taskgate/) |
 | what a repository would show if it were made public | [exposure](../exposure/) |
 | which of a repository's commits each place that copies from it is on | [consumers](../consumers/) |

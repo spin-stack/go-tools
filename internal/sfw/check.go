@@ -2,6 +2,7 @@ package sfw
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/spin-stack/go-tools/internal/shell"
@@ -31,29 +33,35 @@ type Finding struct {
 type Why int
 
 const (
-	// Unfirewalled is a pnpm command that fetches packages without Socket Firewall.
+	// Unfirewalled is a pnpm or bun command that fetches packages without Socket Firewall.
 	Unfirewalled Why = iota
-	// NotPnpm is npm, npx, yarn or bun: pnpm is the one package manager, so there is one lockfile
-	// and one set of install rules (pnpm-workspace.yaml's) to hold.
-	NotPnpm
-	// Lockfile is another package manager's lockfile, which pnpm neither reads nor writes.
+	// NotTaken is npm, npx or yarn, or bun where no package.json names it: a package.json is
+	// installed by the one manager it names, so it has one lockfile and one set of install rules.
+	NotTaken
+	// Lockfile is a lockfile of another package manager than its package.json's, which that one
+	// neither reads nor writes.
 	Lockfile
-	// Unpinned is a package.json that does not name pnpm, at a version, as its packageManager.
+	// Unpinned is a package.json that names neither pnpm nor bun, at a version, as its packageManager.
 	Unpinned
 	// Unverified is a pnpm-workspace.yaml that lets pnpm run and pnpm exec install what they find
 	// missing - pnpm 11 does by default, from the registry and not through the firewall - or a
 	// package.json with no pnpm-workspace.yaml over it to say otherwise.
 	Unverified
+	// Automatic is a package.json of bun's with no bunfig.toml beside it that keeps bun from fetching
+	// what it does not find: it does by default where there is no node_modules, around the firewall.
+	Automatic
 )
 
 func (f Finding) String() string {
 	switch f.Why {
-	case NotPnpm:
-		return fmt.Sprintf("%s:%d: %q: pnpm is the package manager here, never npm, npx, yarn or bun: run it with pnpm (pnpm dlx for npx), through `go tool sfw` when it fetches", f.File, f.Line, f.Command)
+	case NotTaken:
+		return fmt.Sprintf("%s:%d: %q: the package manager is the one a package.json here names, pnpm or bun, never npm, npx or yarn: run it with that one (pnpm dlx or bunx for npx), through `go tool sfw` when it fetches", f.File, f.Line, f.Command)
 	case Lockfile:
-		return fmt.Sprintf("%s: another package manager's lockfile: `pnpm import` reads it into pnpm-lock.yaml, and then it goes", f.File)
+		return fmt.Sprintf("%s: not the lockfile of the package manager its package.json names: `pnpm import`, or bun install, reads it into that one's, and then it goes", f.File)
 	case Unpinned:
-		return fmt.Sprintf("%s: no \"packageManager\": \"pnpm@<version>\": every install of it is to be pnpm, at the version named here", f.File)
+		return fmt.Sprintf("%s: no \"packageManager\": \"pnpm@<version>\" or \"bun@<version>\": every install of it is to be that one, at the version named here", f.File)
+	case Automatic:
+		return fmt.Sprintf("%s: bun fetches what it does not find, around the firewall: a bunfig.toml beside it says `auto = \"disable\"` under `[install]`", f.File)
 	case Unverified:
 		return fmt.Sprintf("%s: pnpm run installs what it finds missing, around the firewall: a pnpm-workspace.yaml beside it or above it says `verifyDepsBeforeRun: error`", f.File)
 	default:
@@ -61,12 +69,18 @@ func (f Finding) String() string {
 	}
 }
 
-// fetching are pnpm's subcommands that reach the registry. One that only runs what is installed -
-// build, run, test, exec - is left alone.
-var fetching = []string{"install", "i", "add", "update", "up", "upgrade", "dlx", "create", "fetch", "import"}
+// bun is the package manager, and the command.
+const bun = "bun"
 
-// others are the package managers that are not pnpm, and pnpx, which is pnpm dlx.
-var others = []string{"npm", "npx", "yarn", "bun", "bunx"}
+// fetching are the subcommands of pnpm and of bun that reach the registry. One that only runs what is
+// installed - build, run, test, exec - is left alone.
+var fetching = map[string][]string{
+	"pnpm": {"install", "i", "add", "update", "up", "upgrade", "dlx", "create", "fetch", "import"},
+	bun:    {"install", "i", "add", "a", "update", "upgrade", "x", "create", "c"},
+}
+
+// others are the package managers no package.json may name.
+var others = []string{"npm", "npx", "yarn"}
 
 // valued are the flags before a subcommand that take the word after them: `pnpm -C dashboard
 // install` installs.
@@ -74,78 +88,177 @@ var valued = []string{"-C", "--dir", "--prefix", "--cwd", "-F", "--filter", "--w
 
 // Check is every finding in the files git lists under root - tracked, or untracked and not
 // ignored: the commands workflows and composite actions, Taskfiles, shell scripts and Dockerfiles
-// run, and the package.json files and lockfiles themselves. pnpm is the one package manager, and
-// what it fetches it fetches through the firewall, wherever that is written.
+// run, and the package.json files and lockfiles themselves. A package.json is pnpm's or bun's, as it
+// says, and what either fetches it fetches through the firewall, wherever that is written.
 func Check(ctx context.Context, root string) ([]Finding, error) {
 	out, err := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard").Output()
 	if err != nil {
 		return nil, fmt.Errorf("sfw: listing %s: %w", root, err)
 	}
 	files := strings.Split(strings.TrimSpace(string(out)), "\n")
-	workspaces := map[string]bool{}
-	for _, rel := range files {
-		if kindOf(rel) == workspace {
-			workspaces[path.Dir(rel)] = true
-		}
+	t, err := read(root, files)
+	if err != nil {
+		return nil, err
 	}
 	var findings []Finding
 	for _, rel := range files {
-		kind := kindOf(rel)
-		if kind == none {
-			continue
+		var found []Finding
+		var err error
+		switch kind := kindOf(rel); kind {
+		case none:
+		case lockfile:
+			if locks[path.Base(rel)] != cmp.Or(t.managers[path.Dir(rel)], "pnpm") {
+				found = []Finding{{File: rel, Command: path.Base(rel), Why: Lockfile}}
+			}
+		case manifest:
+			found, err = t.manifest(rel)
+		case workspace:
+			found, err = t.workspace(rel)
+		default:
+			found, err = t.commands(kind, rel)
 		}
-		if kind == lockfile {
-			findings = append(findings, Finding{File: rel, Command: path.Base(rel), Why: Lockfile})
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue // deleted, not yet staged
-			}
-			return nil, fmt.Errorf("sfw: %w", err)
-		}
-		if kind == manifest {
-			var pkg struct {
-				PackageManager string `json:"packageManager"`
-			}
-			if err := json.Unmarshal(raw, &pkg); err != nil {
-				return nil, fmt.Errorf("sfw: %s: %w", rel, err)
-			}
-			if !strings.HasPrefix(pkg.PackageManager, "pnpm@") {
-				findings = append(findings, Finding{File: rel, Command: path.Base(rel), Why: Unpinned})
-			}
-			if !under(path.Dir(rel), workspaces) {
-				findings = append(findings, Finding{File: rel, Command: path.Base(rel), Why: Unverified})
-			}
-			continue
-		}
-		if kind == workspace {
-			var ws struct {
-				VerifyDepsBeforeRun string `yaml:"verifyDepsBeforeRun"`
-			}
-			if err := yaml.Unmarshal(raw, &ws); err != nil {
-				return nil, fmt.Errorf("sfw: %s: %w", rel, err)
-			}
-			if ws.VerifyDepsBeforeRun != "error" {
-				findings = append(findings, Finding{File: rel, Command: path.Base(rel), Why: Unverified})
-			}
-			continue
-		}
-		lines, err := commands(kind, raw)
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) { // one deleted is not yet staged
 			return nil, fmt.Errorf("sfw: %s: %w", rel, err)
 		}
-		for _, l := range lines {
-			for _, cmd := range segments(l.Text) {
-				if f, ok := judge(cmd); ok {
-					f.File, f.Line = rel, l.Line
-					findings = append(findings, f)
-				}
+		findings = append(findings, found...)
+	}
+	return findings, nil
+}
+
+// tree is what a repository's files say of who installs it.
+type tree struct {
+	root       string
+	workspaces map[string]bool   // the directories with a pnpm-workspace.yaml
+	managers   map[string]string // by the directory of a package.json, what it names
+	hasBun     bool              // whether one of them names bun
+}
+
+func read(root string, files []string) (tree, error) {
+	t := tree{root: root, workspaces: map[string]bool{}, managers: map[string]string{}}
+	for _, rel := range files {
+		switch kindOf(rel) {
+		case workspace:
+			t.workspaces[path.Dir(rel)] = true
+		case manifest:
+			manager, err := managerOf(root, rel)
+			if err != nil {
+				return tree{}, err
+			}
+			t.managers[path.Dir(rel)] = manager
+			t.hasBun = t.hasBun || manager == bun
+		default:
+		}
+	}
+	return t, nil
+}
+
+// manifest is the findings of the package.json at rel.
+func (t tree) manifest(rel string) ([]Finding, error) {
+	if _, err := os.Stat(filepath.Join(t.root, rel)); err != nil {
+		return nil, err
+	}
+	dir, found := path.Dir(rel), Finding{File: rel, Command: path.Base(rel)}
+	if t.managers[dir] == bun {
+		disabled, err := autoDisabled(filepath.Join(t.root, dir, "bunfig.toml"))
+		if err != nil || disabled {
+			return nil, err
+		}
+		found.Why = Automatic
+		return []Finding{found}, nil
+	}
+	var findings []Finding
+	if t.managers[dir] == "" {
+		found.Why = Unpinned
+		findings = append(findings, found)
+	}
+	if !under(dir, t.workspaces) {
+		found.Why = Unverified
+		findings = append(findings, found)
+	}
+	return findings, nil
+}
+
+// workspace is the findings of the pnpm-workspace.yaml at rel.
+func (t tree) workspace(rel string) ([]Finding, error) {
+	raw, err := os.ReadFile(filepath.Join(t.root, rel))
+	if err != nil {
+		return nil, err
+	}
+	var ws struct {
+		VerifyDepsBeforeRun string `yaml:"verifyDepsBeforeRun"`
+	}
+	if err := yaml.Unmarshal(raw, &ws); err != nil {
+		return nil, err
+	}
+	if ws.VerifyDepsBeforeRun == "error" {
+		return nil, nil
+	}
+	return []Finding{{File: rel, Command: path.Base(rel), Why: Unverified}}, nil
+}
+
+// commands is the findings of the commands the file at rel runs.
+func (t tree) commands(k kind, rel string) ([]Finding, error) {
+	raw, err := os.ReadFile(filepath.Join(t.root, rel))
+	if err != nil {
+		return nil, err
+	}
+	lines, err := commands(k, raw)
+	if err != nil {
+		return nil, err
+	}
+	var findings []Finding
+	for _, l := range lines {
+		for _, cmd := range segments(l.Text) {
+			if f, ok := judge(cmd, t.hasBun); ok {
+				f.File, f.Line = rel, l.Line
+				findings = append(findings, f)
 			}
 		}
 	}
 	return findings, nil
+}
+
+// managerOf is the package manager the package.json at rel names with a version, pnpm or bun, and
+// none when it names neither.
+func managerOf(root, rel string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil // deleted, not yet staged
+		}
+		return "", fmt.Errorf("sfw: %w", err)
+	}
+	var pkg struct {
+		PackageManager string `json:"packageManager"`
+	}
+	if err := json.Unmarshal(raw, &pkg); err != nil {
+		return "", fmt.Errorf("sfw: %s: %w", rel, err)
+	}
+	name, version, _ := strings.Cut(pkg.PackageManager, "@")
+	if _, taken := fetching[name]; !taken || version == "" {
+		return "", nil
+	}
+	return name, nil
+}
+
+// autoDisabled says whether the bunfig.toml at file keeps bun from fetching what it does not find.
+func autoDisabled(file string) (bool, error) {
+	var bunfig struct {
+		Install struct {
+			Auto any `toml:"auto"` // a string, or whether to: only "disable" is held to
+		} `toml:"install"`
+	}
+	if _, err := toml.DecodeFile(file, &bunfig); err != nil && !os.IsNotExist(err) {
+		return false, fmt.Errorf("sfw: %s: %w", file, err)
+	}
+	return bunfig.Install.Auto == "disable", nil
+}
+
+// locks are the lockfiles and whose each is. bun.lockb is no one's: it is binary, and nothing that
+// reads a lockfile for its versions reads it.
+var locks = map[string]string{
+	"pnpm-lock.yaml": "pnpm", "bun.lock": bun,
+	"bun.lockb": "none", "package-lock.json": "npm", "npm-shrinkwrap.json": "npm", "yarn.lock": "yarn",
 }
 
 type kind int
@@ -176,7 +289,7 @@ func kindOf(rel string) kind {
 		return manifest
 	case base == "pnpm-workspace.yaml":
 		return workspace
-	case base == "package-lock.json", base == "npm-shrinkwrap.json", base == "yarn.lock", base == "bun.lockb", base == "bun.lock":
+	case locks[base] != "":
 		return lockfile
 	}
 	return none
@@ -256,18 +369,23 @@ func segments(text string) []string {
 	return out
 }
 
-// judge is the finding cmd makes, without where it is written: any package manager but pnpm,
-// run through the firewall or not, and a pnpm command that fetches and is not run through it.
-func judge(cmd string) (Finding, bool) {
+// judge is the finding cmd makes, without where it is written: a package manager no package.json
+// here may name, or bun where none does, run through the firewall or not; and a command of pnpm or
+// bun that fetches and is not run through it. bun is known by its path too, as node_modules/.bin/bun.
+func judge(cmd string, hasBun bool) (Finding, bool) {
 	words, wrapped := unwrap(strings.Fields(cmd))
 	if len(words) == 0 {
 		return Finding{}, false
 	}
 	said := strings.Join(words, " ")
+	ran := words[0]
+	if hasBun && path.Base(ran) == bun {
+		ran = bun
+	}
 	switch {
-	case slices.Contains(others, words[0]):
-		return Finding{Command: said, Why: NotPnpm}, true
-	case !wrapped && (words[0] == "pnpx" || words[0] == "pnpm" && fetches(words)):
+	case slices.Contains(others, ran), !hasBun && (ran == bun || ran == "bunx"):
+		return Finding{Command: said, Why: NotTaken}, true
+	case !wrapped && (ran == "pnpx" || ran == "bunx" || fetches(ran, words)):
 		return Finding{Command: said, Why: Unfirewalled}, true
 	}
 	return Finding{}, false
@@ -296,8 +414,8 @@ func unwrap(words []string) ([]string, bool) {
 // command, and the command from this repository's own tree.
 var firewalls = [][]string{{"sfw"}, {"go", "tool", "sfw"}, {"go", "run", "./cmd/sfw"}}
 
-// fetches says whether a pnpm command line reaches the registry.
-func fetches(words []string) bool {
+// fetches says whether words, a command line of manager's, reaches the registry.
+func fetches(manager string, words []string) bool {
 	for i := 1; i < len(words); i++ {
 		w := words[i]
 		if slices.Contains(valued, w) {
@@ -307,7 +425,7 @@ func fetches(words []string) bool {
 		if strings.HasPrefix(w, "-") {
 			continue
 		}
-		return slices.Contains(fetching, w)
+		return slices.Contains(fetching[manager], w)
 	}
 	return false
 }

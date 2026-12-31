@@ -354,6 +354,69 @@ snapshots:
 	}
 }
 
+// A bun lock's are what its root project runs with too: the version nearest up from who asks for it,
+// a peer with them and an optional one not, and each package once.
+func TestBunLockIsWhatTheProjectRunsWith(t *testing.T) {
+	lock := `{
+  "lockfileVersion": 2,
+  "workspaces": {
+    "": {
+      "dependencies": { "@a/one": "^1.0.0", "react": "^19.0.0", },
+      "devDependencies": { "vite": "^7.0.0", },
+    },
+  },
+  "packages": {
+    "@a/one": ["@a/one@1.0.0", "", { "dependencies": { "@b/two": "2.0.0", "q": "1.5.1" }, "peerDependencies": { "react": "*", "types": "*" }, "optionalPeers": ["types"] }, "sha512-AAAA"],
+
+    "@a/one/@b/two": ["@b/two@2.0.0", "", { "dependencies": { "q": "1.5.1", "deep": "1.0.0" } }, "sha512-AAAA"],
+
+    "@a/one/@b/two/deep": ["deep@1.0.0", "", { "dependencies": { "@b/two": "2.0.0" } }, "sha512-AAAA"],
+
+    "@a/one/q": ["q@1.5.1", "", {}, "sha512-AAAA"],
+
+    "@b/two": ["@b/two@1.0.0", "", {}, "sha512-AAAA"],
+
+    "q": ["q@2.0.0", "", { "dependencies": { "r": "1.0.0" } }, "sha512-AAAA"],
+
+    "r": ["r@1.0.0", "", {}, "sha512-AAAA"],
+
+    "r/q": ["q@1.5.1", "", {}, "sha512-AAAA"],
+
+    "react": ["react@19.2.0", "", { "dependencies": { "q": "2.0.0", "r": "1.0.0" } }, "sha512-AAAA"],
+
+    "types": ["types@1.0.0", "", {}, "sha512-AAAA"],
+
+    "vite": ["vite@7.1.0", "", {}, "sha512-AAAA"],
+  },
+}
+`
+	cs, err := sbom.Bun([]byte(lock))
+	require.NoError(t, err)
+	var got []string
+	for _, c := range cs {
+		got = append(got, c.PackageURL)
+		assert.Equal(t, "000000", (*c.Hashes)[0].Value, c.PackageURL)
+	}
+	assert.ElementsMatch(t, []string{"pkg:npm/%40a/one@1.0.0", "pkg:npm/%40b/two@2.0.0", "pkg:npm/deep@1.0.0", "pkg:npm/q@1.5.1",
+		"pkg:npm/q@2.0.0", "pkg:npm/r@1.0.0", "pkg:npm/react@19.2.0"}, got)
+	cs, err = sbom.Bun([]byte(`{"workspaces": {"": {"dependencies": {"x": "1"}}}, "packages": {"x": ["x@1", "", {}, "sha1-AAAA"]}}`))
+	require.NoError(t, err)
+	require.Len(t, cs, 1)
+	assert.Nil(t, cs[0].Hashes, "a hash that is not a SHA-512 was said to be one")
+	for bad, says := range map[string]string{
+		`{`:                  "the bun lock:",
+		`{"workspaces": {}}`: "no root project",
+		`{"workspaces": {"": {"dependencies": {"x": "1"}}}}`:                                                 "no package x",
+		`{"workspaces": {"": {"dependencies": {"x": "1"}}}, "packages": {"x": ["x@workspace:x"]}}`:           "not a package of a registry",
+		`{"workspaces": {"": {"dependencies": {"x": "1"}}}, "packages": {"x": ["x@1", "", [], ""]}}`:         "the bun lock's x:",
+		`{"workspaces": {"": {"dependencies": {"x": "1"}}}, "packages": {"x": ["@1", "", {}, ""]}}`:          "not name@version",
+		`{"workspaces": {"": {"dependencies": {"x": "1"}}}, "packages": {"x": ["x@1", "", {}, "sha512-*"]}}`: "x@1's integrity",
+	} {
+		_, err := sbom.Bun([]byte(bad))
+		require.ErrorContains(t, err, says, bad)
+	}
+}
+
 // Each kind of pin is a component by what holds it: a download by its SHA-256, a GitHub
 // repository by its commit, an image by its digest, a module by its version.
 func TestPinsAreWhatHoldsThem(t *testing.T) {

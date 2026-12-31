@@ -1,6 +1,6 @@
 ---
 title: sfw
-description: pnpm as the one package manager, every install through Socket Firewall Free at a pinned binary, and a gate that fails on npm, yarn, or an install that skips the firewall.
+description: pnpm or bun as the one package manager of a package.json, every install through Socket Firewall Free at a pinned binary, and a gate that fails on npm, yarn, or an install that skips the firewall.
 ---
 
 An `npm install` runs code from strangers: a package's install scripts run the moment it lands,
@@ -9,11 +9,11 @@ before any review or test. A compromised release of a popular package is in thou
 stands between the package manager and the registry and refuses a package Socket has confirmed
 as malware before it is downloaded. It needs no account.
 
-`sfw` makes that the only way a spin-stack repository installs packages, and pnpm the
-only package manager it installs them with:
+`sfw` makes that the only way a spin-stack repository installs packages, with the package manager
+its `package.json` names, pnpm or bun:
 
 ```sh
-sfw pnpm install --frozen-lockfile   # the install, through the firewall
+sfw pnpm install --frozen-lockfile   # the install, through the firewall; or sfw bun install
 sfw check                            # fails on an install that isn't
 ```
 
@@ -34,19 +34,23 @@ says.
 
 | what | where | the fix |
 |---|---|---|
-| `npm`, `npx`, `yarn`, `bun`, `bunx`, through the firewall or not | Taskfiles, workflows, shell scripts, Dockerfiles | pnpm: `pnpm dlx` for `npx`, through `sfw` when it fetches |
-| a pnpm command that fetches without the firewall: `install`, `add`, `update`, `dlx`, `import`, ... and `pnpx` | the same | `sfw <the command>` |
-| `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `bun.lock` | anywhere | `pnpm import`, then delete it |
-| a `package.json` without `"packageManager": "pnpm@<version>"` | anywhere | name pnpm and its version |
-| a `pnpm-workspace.yaml` without `verifyDepsBeforeRun: error`, or a `package.json` with none beside or above it | anywhere | `verifyDepsBeforeRun: error` |
+| `npm`, `npx`, `yarn`, through the firewall or not, and `bun` where no `package.json` names it | Taskfiles, workflows, shell scripts, Dockerfiles | pnpm or bun: `pnpm dlx` or `bunx` for `npx`, through `sfw` when it fetches |
+| a pnpm or bun command that fetches without the firewall: `install`, `add`, `update`, `dlx`, `import`, ..., `pnpx` and `bunx` | the same | `sfw <the command>` |
+| `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `bun.lockb`, and a `bun.lock` or a `pnpm-lock.yaml` that is not its `package.json`'s | anywhere | `pnpm import` or `sfw bun install`, then delete it |
+| a `package.json` without `"packageManager"`: `"pnpm@<version>"` or `"bun@<version>"` | anywhere | name it and its version |
+| a `package.json` of bun's with no `bunfig.toml` beside it that says `auto = "disable"` under `[install]` | anywhere | say it |
+| a `pnpm-workspace.yaml` without `verifyDepsBeforeRun: error`, or a `package.json` of pnpm's with none beside or above it | anywhere | `verifyDepsBeforeRun: error` |
 
 `verifyDepsBeforeRun` is the one that is easy to miss. pnpm 11 checks the dependencies before
 `pnpm run` and `pnpm exec`, and installs whatever it finds missing - from the registry, around the
 firewall, because nothing wrapped that `pnpm run` in `sfw`. Set to `error`, it fails and
 says to run the install instead, which the task does through the firewall.
 
-One package manager means one lockfile and one set of install rules, `pnpm-workspace.yaml`'s:
-which dependencies may run scripts, and how old a release must be before it is taken. Commands that
+bun has the same hole elsewhere: with no `node_modules` it fetches what a script imports, as it runs
+it. `auto = "disable"` closes it.
+
+One package manager means one lockfile and one set of install rules, `pnpm-workspace.yaml`'s or
+`bunfig.toml`'s and `package.json`'s: which dependencies may run scripts, and how old a release must be before it is taken. Commands that
 only run what is installed - `pnpm build`, `pnpm run test`, `pnpm exec` - are left alone. Text
 that only names a command, like a task's `desc` or a comment, is not a command, and nothing under
 `testdata/` is read.

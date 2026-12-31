@@ -1,6 +1,6 @@
-// Command sfw runs pnpm through Socket Firewall Free, at the binary this module pins for the
-// platform (versions.yaml beside this file), and is the gate that pnpm is the one package manager
-// a repository uses and every install goes through the firewall:
+// Command sfw runs pnpm or bun through Socket Firewall Free, at the binary this module pins for the
+// platform (versions.yaml beside this file), and is the gate that a package.json is installed by the one
+// of them it names and every install goes through the firewall:
 //
 //	go tool sfw pnpm install --frozen-lockfile   # the install, through the firewall
 //	go tool sfw check [dir]                      # fails on npm, yarn, their lockfiles, and an install that skips it
@@ -33,7 +33,7 @@ const usage = `sfw - package installs through Socket Firewall Free
 
 Usage:
   sfw <package manager> <args>...   run it through the firewall: sfw pnpm install --frozen-lockfile
-  sfw check [dir]                   fail on npm, npx, yarn, their lockfiles, a package.json not on pnpm, and a pnpm install not through it
+  sfw check [dir]                   fail on npm, npx, yarn, their lockfiles, a package.json on neither pnpm nor bun, and an install not through it
 `
 
 func main() {
@@ -65,10 +65,10 @@ func check(args []string) int {
 		fmt.Println(f)
 	}
 	if len(findings) > 0 {
-		fmt.Printf("sfw: %d finding(s): pnpm is the package manager, and it installs through `go tool sfw`\n", len(findings))
+		fmt.Printf("sfw: %d finding(s): a package.json names pnpm or bun, and that one installs through `go tool sfw`\n", len(findings))
 		return 1
 	}
-	fmt.Println("OK: pnpm is the one package manager, and every install goes through Socket Firewall.")
+	fmt.Println("OK: every package.json names its package manager, and every install goes through Socket Firewall.")
 	return 0
 }
 
