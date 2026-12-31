@@ -123,19 +123,7 @@ func run(ctx context.Context, argv []string) error {
 
 	switch cmd {
 	case "args", "env":
-		if len(names) == 0 {
-			return fmt.Errorf("%s: name at least one entry", cmd)
-		}
-		prefix, sep := "--build-arg ", " "
-		if cmd == "env" {
-			prefix, sep = "", "\n"
-		}
-		pins, err := pins(v, names, prefix)
-		if err != nil {
-			return err
-		}
-		fmt.Println(strings.Join(pins, sep))
-		return nil
+		return args(os.Stdout, v, cmd, names)
 	case "version", "ref", "url":
 		return one(os.Stdout, v, cmd, names)
 	case "fetch":
@@ -156,6 +144,23 @@ func run(ctx context.Context, argv []string) error {
 		fmt.Fprint(os.Stderr, usage)
 		return fmt.Errorf("unknown command %q", cmd)
 	}
+}
+
+// args hands entries over: the flags of a docker build, or for env a line each.
+func args(w io.Writer, v *versions.Versions, cmd string, names []string) error {
+	if len(names) == 0 {
+		return fmt.Errorf("%s: name at least one entry", cmd)
+	}
+	prefix, sep := "--build-arg ", " "
+	if cmd == "env" {
+		prefix, sep = "", "\n"
+	}
+	pins, err := pins(v, names, prefix)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(w, strings.Join(pins, sep))
+	return err
 }
 
 // one says one entry's version, an image's reference, or a download's URL.
@@ -299,27 +304,26 @@ func pins(v *versions.Versions, names []string, prefix string) ([]string, error)
 	return out, nil
 }
 
-// check prints where each entry stands and fails when one is behind, or could not be read. The
-// two are counted apart and fail apart: a row not read - a private upstream asked without a token
-// answers 404 - may be behind, so a count of what is behind says "of those read" beside it.
-// The last line names the command that moves an entry as the person who ran this would type it:
-// the task every repository has when byTask says that is what ran it, and this command otherwise -
-// and neither when every row behind names a command of its own, which is the only one that moves it.
+// check prints where each entry stands and fails when one is behind, or could not be read.
 func check(w io.Writer, rows []upstream.Status, byTask bool) error {
+	if err := table(w, rows); err != nil {
+		return err
+	}
+	return count(rows).verdict(byTask)
+}
+
+// table prints a row for each entry.
+func table(w io.Writer, rows []upstream.Status) error {
 	// mutate-exempt: of the three zeros, a minimum width of one is under every cell's, a tab's width is unused where the padding is spaces, and the flag that edit sets reads HTML entities, which no row has
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "NAME\tPINNED\tNEWEST\t")
-	behind, unreadRows, named := 0, 0, 0
 	for _, st := range rows {
 		mark := ""
 		switch {
 		case st.Unread:
-			mark, unreadRows = "not read:", unreadRows+1
+			mark = "not read:"
 		case st.Behind:
-			mark, behind = "behind", behind+1
-			if st.Entry.Bump != "" {
-				named++
-			}
+			mark = "behind"
 		}
 		note := st.Note
 		if st.Entry.Bump != "" {
@@ -327,25 +331,53 @@ func check(w io.Writer, rows []upstream.Status, byTask bool) error {
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s %s\n", st.Entry.Name, st.Entry.Version, st.Newest, mark, note)
 	}
-	if err := tw.Flush(); err != nil {
-		return err
+	return tw.Flush()
+}
+
+// tally is how many rows check could not read and how many it could, how many of those are behind,
+// and how many of the ones behind name a command of their own.
+type tally struct{ unread, read, behind, named int }
+
+func count(rows []upstream.Status) (n tally) {
+	for _, st := range rows {
+		if st.Unread {
+			n.unread++
+			continue
+		}
+		n.read++
+		if st.Behind {
+			n.behind++
+			if st.Entry.Bump != "" {
+				n.named++
+			}
+		}
 	}
+	return n
+}
+
+// verdict is check's failure, nil when every row was read and none is behind. What is behind and
+// what was not read are counted apart and fail apart: a row not read - a private upstream asked
+// without a token answers 404 - may be behind, so a count of what is behind says "of those read"
+// beside it. It names the command that moves an entry as the person who ran this would type it: the
+// task every repository has when byTask says that is what ran it, and this command otherwise - and
+// neither when every row behind names a command of its own, which is the only one that moves it.
+func (n tally) verdict(byTask bool) error {
 	switch {
-	case unreadRows > 0:
+	case n.unread > 0:
 		return unread{fmt.Errorf("%d not read, and %d behind of the %d that were: a row not read may be behind, and says why "+
-			"(GITHUB_TOKEN or GH_TOKEN reads a private repository, and more than sixty requests an hour)", unreadRows, behind, len(rows)-unreadRows)}
-	case behind > 0:
+			"(GITHUB_TOKEN or GH_TOKEN reads a private repository, and more than sixty requests an hour)", n.unread, n.behind, n.read)}
+	case n.behind > 0:
 		bump := "versions bump <name>"
 		if byTask {
 			bump = "task bump NAME=<name>"
 		}
-		switch named {
+		switch n.named {
 		case 0:
-			return fmt.Errorf("%d behind; %s moves one", behind, bump)
-		case behind:
-			return fmt.Errorf("%d behind; the command its row names moves each, and %s moves none of them", behind, bump)
+			return fmt.Errorf("%d behind; %s moves one", n.behind, bump)
+		case n.behind:
+			return fmt.Errorf("%d behind; the command its row names moves each, and %s moves none of them", n.behind, bump)
 		}
-		return fmt.Errorf("%d behind; %s moves one, and the command a row names moves that one", behind, bump)
+		return fmt.Errorf("%d behind; %s moves one, and the command a row names moves that one", n.behind, bump)
 	}
 	return nil
 }
