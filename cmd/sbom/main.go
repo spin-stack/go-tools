@@ -8,6 +8,7 @@
 //	go tool sbom dpkg  -name base -version v1 -distro ubuntu -out base.cdx.json packages.txt
 //	go tool sbom apk   -name qemu -version 11.1.2 -distro alpine -only glib-static,musl -out q.cdx.json installed
 //	go tool sbom pnpm  -name dashboard -version v1 -out js.cdx.json dashboard/pnpm-lock.yaml
+//	go tool sbom bun   -name dashboard -version v1 -out js.cdx.json dashboard/bun.lock
 //	go tool sbom pins  -name inputs -version v1 -out pins.cdx.json kernel qemu
 //	go tool sbom file  -name bios.bin -version 11.1.2 -out bios.cdx.json bios.bin
 //	go tool sbom merge -name f.tar.gz -version v1 -subject f.tar.gz -out f.cdx.json a.cdx.json b.cdx.json
@@ -38,7 +39,7 @@ func main() {
 // run answers the exit status: 0 written or whole, 1 a BOM check refuses, 2 no answer.
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		say(stderr, "sbom: say go, apko, dpkg, apk, pnpm, pins, file, merge or check")
+		say(stderr, "sbom: say go, apko, dpkg, apk, pnpm, bun, pins, file, merge or check")
 		return 2
 	}
 	kind, args := args[0], args[1:]
@@ -168,6 +169,14 @@ var kinds = map[string]func(r request) (*cdx.BOM, error){
 			return nil, err
 		}
 		cs, err := sbom.Pnpm(raw)
+		return r.of(cs, nil, err)
+	},
+	"bun": func(r request) (*cdx.BOM, error) {
+		raw, err := r.one()
+		if err != nil {
+			return nil, err
+		}
+		cs, err := sbom.Bun(raw)
 		return r.of(cs, nil, err)
 	},
 	"pins": func(r request) (*cdx.BOM, error) {

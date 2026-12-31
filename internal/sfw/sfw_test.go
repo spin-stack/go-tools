@@ -92,7 +92,7 @@ tasks:
 	for _, f := range findings {
 		got = append(got, fmt.Sprintf("%s:%d %s %d", f.File, f.Line, f.Command, f.Why))
 	}
-	firewall, other, lock, unpinned, unverified := sfw.Unfirewalled, sfw.NotPnpm, sfw.Lockfile, sfw.Unpinned, sfw.Unverified
+	firewall, other, lock, unpinned, unverified := sfw.Unfirewalled, sfw.NotTaken, sfw.Lockfile, sfw.Unpinned, sfw.Unverified
 	assert.ElementsMatch(t, []string{
 		fmt.Sprintf(".github/actions/setup/action.yml:3 npx something %d", other),
 		fmt.Sprintf(".github/actions/other/action.yaml:3 yarn add x %d", other),
@@ -120,6 +120,63 @@ tasks:
 	assert.Contains(t, said[lock], "pnpm import")
 	assert.Contains(t, said[unpinned], "packageManager")
 	assert.Contains(t, said[unverified], "verifyDepsBeforeRun: error")
+}
+
+// A package.json that names bun is bun's: its commands are taken in the repository, by their path too,
+// and what fetches goes through the firewall; its lockfile is bun.lock, no other; and a bunfig.toml
+// beside it keeps bun from fetching what it does not find. A package.json of pnpm's beside it is held
+// as it was.
+func TestAPackageJSONThatNamesBunIsInstalledByBunThroughTheFirewall(t *testing.T) {
+	repo := t.TempDir()
+	write := func(rel, body string) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(repo, rel)), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, rel), []byte(body), 0o600))
+	}
+	write("hack/setup.sh", "sfw bun install --frozen-lockfile\nbun install\nweb/node_modules/.bin/bun --cwd web add x\nbun run build\n"+
+		"web/node_modules/.bin/bun test\nbunx thing\nsfw bunx thing\nbun x thing\nnpm ci\n./bin/npm-notice\n")
+	write("web/package.json", `{"packageManager": "bun@1.5.0"}`)
+	write("web/bunfig.toml", "[test]\nroot = \"src\"\n\n[install]\n# never\nauto = \"disable\"\n")
+	write("web/bun.lock", "{}")
+	write("both/package.json", `{"packageManager": "bun@1.5.0"}`)
+	write("both/bunfig.toml", "[install]\nexact = true\n[run]\nauto = \"disable\"\n")
+	write("both/bun.lockb", "")
+	write("both/pnpm-lock.yaml", "")
+	write("bare/package.json", `{"packageManager": "bun"}`)
+	write("bare/pnpm-workspace.yaml", "verifyDepsBeforeRun: error\n")
+	write("none/package.json", `{"packageManager": "bun@1.5.0"}`)
+	write("site/package.json", `{"packageManager": "pnpm@11.27.1"}`)
+	write("site/pnpm-workspace.yaml", "verifyDepsBeforeRun: error\n")
+	write("site/pnpm-lock.yaml", "")
+	write("site/bun.lock", "{}")
+	gittest.Run(t, repo, "init", "-q")
+
+	findings, err := sfw.Check(t.Context(), repo)
+	require.NoError(t, err)
+	var got []string
+	for _, f := range findings {
+		got = append(got, fmt.Sprintf("%s:%d %s %d", f.File, f.Line, f.Command, f.Why))
+		if f.Why == sfw.Automatic {
+			assert.Contains(t, f.String(), `auto = "disable"`)
+		}
+	}
+	firewall, lock, automatic := sfw.Unfirewalled, sfw.Lockfile, sfw.Automatic
+	assert.ElementsMatch(t, []string{
+		fmt.Sprintf("hack/setup.sh:2 bun install %d", firewall),
+		fmt.Sprintf("hack/setup.sh:3 web/node_modules/.bin/bun --cwd web add x %d", firewall),
+		fmt.Sprintf("hack/setup.sh:6 bunx thing %d", firewall),
+		fmt.Sprintf("hack/setup.sh:8 bun x thing %d", firewall),
+		fmt.Sprintf("hack/setup.sh:9 npm ci %d", sfw.NotTaken),
+		fmt.Sprintf("both/package.json:0 package.json %d", automatic),
+		fmt.Sprintf("both/bun.lockb:0 bun.lockb %d", lock),
+		fmt.Sprintf("both/pnpm-lock.yaml:0 pnpm-lock.yaml %d", lock),
+		fmt.Sprintf("bare/package.json:0 package.json %d", sfw.Unpinned),
+		fmt.Sprintf("none/package.json:0 package.json %d", automatic),
+		fmt.Sprintf("site/bun.lock:0 bun.lock %d", lock),
+	}, got)
+
+	write("none/bunfig.toml", "[install\n")
+	_, err = sfw.Check(t.Context(), repo)
+	require.ErrorContains(t, err, "none/bunfig.toml")
 }
 
 // The firewall is downloaded once, run from the cache after, and fetched again when what the

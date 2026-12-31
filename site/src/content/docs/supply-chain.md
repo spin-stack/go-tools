@@ -41,7 +41,7 @@ sbom <kind> -name <subject> -version <v> -out <file> ...
 | `apko` | an `apko.lock.json` |
 | `dpkg` | a `<package> <version> <arch>` listing; `-distro` the distribution it is (`ubuntu`) |
 | `apk` | an apk database; `-distro` the distribution it is, `-only` what is shipped, the rest is formulation |
-| `pnpm` | a lockfile's runtime dependencies |
+| `pnpm`, `bun` | a lockfile's runtime dependencies |
 | `pins` | `versions.yaml` entries (`-versions` names another file); `-patches <name>=<dir>` says that entry was built with dir's `*.patch` applied |
 | `file` | one file, by its hash |
 
