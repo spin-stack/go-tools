@@ -180,6 +180,51 @@ known". Exit 0 is never a file `check` was not shown whole. A `kernel` whose ser
 longer lists was read - the answer is that the pin stays - and so was an entry that `follows`
 another.
 
+### Every repository of an organization
+
+```sh
+versions check -org spin-stack                    # every repository of the organization
+versions check -org spin-stack someone/journal    # and one that lives elsewhere
+```
+
+`-org` runs `check` on every `versions.yaml` of every repository of a GitHub organization that is
+not archived. Each file is read from GitHub at the repository's default branch, so a checkout that
+is old or on another branch changes nothing. A `versions.yaml` under a `testdata` directory is a
+test's, and is not read. A repository that pins something is a block, with a table for each file:
+
+```
+=== spin-stack/api  3 behind, 0 not read
+file: versions.yaml
+NAME      PINNED            NEWEST
+kernel    7.2.8             7.2.9             behind
+snapshot  20260303T101500Z  20260301T000000Z  behind
+vmutils   v1.155.0          v1.154.0          behind
+OLDER  snapshot: its newest, 20260301T000000Z, is before its pin, 20260303T101500Z
+OLDER  vmutils: its newest, v1.154.0, is before its pin, v1.155.0
+go.mod: go-tools v0.20261201.1, and the latest is v0.20261230.1
+open: https://github.com/spin-stack/api/pull/7 refresh/versions-0a1b2c3d4e5f: versions: kernel 7.2.9
+
+no versions.yaml: spin-stack/docs, spin-stack/notes
+repositories with pins: 1, not read whole: 0; entries behind: 3, with a newest older than the pin: 2
+versions: 3 behind; versions bump <name> moves one
+```
+
+| line | |
+|---|---|
+| `NOT READ` | a repository, a file, or a list of pull requests GitHub did not give, or a file `check` refuses, with why |
+| `OLDER` | an entry behind that a bump would move back: a date, which `check` does not order, or an entry `with` another that is at an older version |
+| `go.mod:` | the `go.mod` at the repository's root requires go-tools, at a version behind the latest release |
+| `open:` | an open pull request that changes a `versions.yaml`, or go-tools' line in `go.mod`, whatever its branch is called |
+
+The exit status is `check`'s, for all of them together: 0 when nothing is behind, 1 when something
+is, and 2 when anything was not read. A `go.mod` behind is not an entry behind, and changes no
+status. An organization that cannot be listed, or in which no repository has a `versions.yaml`, is
+exit 2 too.
+
+It needs a token, `GITHUB_TOKEN`'s, `GH_TOKEN`'s or `gh`'s login, and without one it checks nothing:
+GitHub would list the public repositories and say nothing of the others. For the same reason a
+private repository the token cannot see is not in the report. Name it, and it is a `NOT READ`.
+
 ## A refresh, on a schedule
 
 `refresh` is the bump a workflow runs: each entry named moved to its newest, one commit each, and
