@@ -184,6 +184,27 @@ func TestWhatReadRefusesIsNotTriedAgain(t *testing.T) {
 	assert.Empty(t, *waits)
 }
 
+// JSON decodes the attempt that arrived whole, and an answer that is not one is an error whose
+// status the caller can ask for.
+func TestJSONIsTheWholeAnswer(t *testing.T) {
+	Hurried(t)
+	short := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte(`{"name": "cut", `))
+	}
+	srv, asked := answers(t, short, body(`{"name": "whole"}`))
+	var into struct{ Name string }
+	require.NoError(t, JSON(t.Context(), srv.URL, &into))
+	assert.Equal(t, "whole", into.Name)
+	assert.EqualValues(t, 2, asked.Load())
+
+	srv, _ = answers(t, status(http.StatusConflict))
+	var refused *StatusError
+	require.ErrorAs(t, JSON(t.Context(), srv.URL, &into), &refused)
+	assert.Equal(t, http.StatusConflict, refused.Code)
+	assert.Equal(t, srv.URL+" answered 409 Conflict", refused.Error())
+}
+
 // A file holds the attempt that succeeded and nothing of the one cut short before it.
 func TestAFileIsOnlyTheAttemptThatSucceeded(t *testing.T) {
 	srv, asked := answers(t, body("a longer first body"), cut, body("0123456789"))

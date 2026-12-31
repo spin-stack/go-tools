@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -417,12 +416,10 @@ func repositoryFile(ctx context.Context, repo string, released bool) (*versions.
 }
 
 func getJSON(ctx context.Context, url string, into any) error {
-	// Decoded whole once it has all arrived, so an attempt cut short leaves nothing in into.
-	var raw json.RawMessage
-	if err := fetch.Read(ctx, url, func(body io.Reader) error { return json.NewDecoder(body).Decode(&raw) }); err != nil {
+	if err := fetch.JSON(ctx, url, into); err != nil {
 		return fmt.Errorf("versions: %w", err)
 	}
-	return json.Unmarshal(raw, into)
+	return nil
 }
 
 func sha256Of(ctx context.Context, url string) (string, error) {
