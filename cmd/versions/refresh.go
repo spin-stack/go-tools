@@ -298,6 +298,7 @@ type github struct {
 type pull struct {
 	Number int    `json:"number"`
 	URL    string `json:"html_url"`
+	Title  string `json:"title"`
 	Head   struct {
 		Ref string `json:"ref"`
 	} `json:"head"`

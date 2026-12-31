@@ -74,6 +74,13 @@ Usage:
                                       and 2 when an entry could not be read, which may be
                                       behind (-task: its last line names the task that
                                       moves one, for a run through the common tasks)
+  versions check   -org <org> [owner/name]...
+                                      the same for every repository of a GitHub organization,
+                                      and for the ones named, each read at its default branch
+                                      (GITHUB_TOKEN, GH_TOKEN or gh's login): also which
+                                      entries' newest is older than the pin, the open pull
+                                      requests that move a pin already, and a go.mod whose
+                                      go-tools is behind
   versions bump    <name> [version]   pin an entry at a version, the newest by default, and
                                       every entry tracked with it at the same; never at an
                                       older version or commit than the pin's, unless -back,
@@ -107,6 +114,7 @@ func run(ctx context.Context, argv []string) error {
 	label := fs.String("label", "versions", "refresh: the name of the branches it proposes")
 	base := fs.String("base", "main", "refresh: the branch the pull request is into")
 	byTask := fs.Bool("task", false, "check: name the common task that moves an entry, as a repository runs it")
+	org := fs.String("org", "", "check: every repository of this GitHub organization, and not -file")
 	back := fs.Bool("back", false, "bump: move the pin to an older version or commit too")
 	by := fs.String("by", "", "bump, refresh: the `command` that runs this one, as the entries it moves name it in bump:")
 	if err := fs.Parse(argv); err != nil {
@@ -116,6 +124,9 @@ func run(ctx context.Context, argv []string) error {
 		return fmt.Errorf("%s: %w", cmd, err)
 	}
 	names := fs.Args()
+	if cmd == "check" && *org != "" {
+		return checkOrg(ctx, os.Stdout, *org, names, *byTask)
+	}
 	v, err := versions.Load(*file)
 	if err != nil {
 		return err
