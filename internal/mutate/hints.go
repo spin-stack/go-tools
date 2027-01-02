@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -100,7 +101,7 @@ var hintedTest = regexp.MustCompile(`^(?:Test|Fuzz|Example)[\pL\pN_]*$`)
 // tests is allowed (Unbroken.allowance), and ceiling where that time is not known.
 func (h hint) allowance(ceiling time.Duration) Allowance {
 	a := Allowance{Run: ceiling, Each: map[string]time.Duration{}}
-	if h.Alone <= 0 {
+	if h.Alone <= 0 { // mutate-exempt: a time of a nanosecond is one no run measures; 0 is not known
 		return a
 	}
 	each := slack*h.Alone + margin
@@ -232,10 +233,7 @@ func (h *Hints) write(m Mutation, pkg, test string, alone time.Duration) error {
 		return fmt.Errorf("mutate: the hints: %w", err)
 	}
 	_, err = tmp.Write(append(said, '\n'))
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
+	if err = errors.Join(err, tmp.Close()); err == nil {
 		err = os.Rename(tmp.Name(), path)
 	}
 	if err != nil {
