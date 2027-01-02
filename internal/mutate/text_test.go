@@ -73,18 +73,18 @@ func TestAnEditOfEmbeddedSQLIsAskedOfItsPackagesImporters(t *testing.T) {
 		planned[i].ID = i + 1
 	}
 
-	tally, err := mutate.RunAll(t.Context(), planned, map[string][]string{"schema": {"./migrate"}}, "2m", 1, io.Discard)
+	tally, err := mutate.RunAll(t.Context(), planned, map[string][]string{"schema": {"./migrate"}}, "2m", 1, nil, io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, 2, tally.Killed, "an importer that reads what the schema embeds did not refuse an edit of it: survived %v", tally.Survived)
 	before, err := os.ReadFile(file)
 	require.NoError(t, err)
 	assert.Equal(t, "fill column public.t.b b > 1\n", string(before), "the file itself was written")
 
-	tally, err = mutate.RunAll(t.Context(), planned, map[string][]string{"schema": {"./reader"}}, "2m", 1, io.Discard)
+	tally, err = mutate.RunAll(t.Context(), planned, map[string][]string{"schema": {"./reader"}}, "2m", 1, nil, io.Discard)
 	require.NoError(t, err)
 	assert.Len(t, tally.Survived, 2, "an importer whose tests never read the file refused an edit of it")
 
-	tally, err = mutate.RunAll(t.Context(), planned, nil, "2m", 1, io.Discard)
+	tally, err = mutate.RunAll(t.Context(), planned, nil, "2m", 1, nil, io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, 2, tally.Untested)
 	assert.Equal(t, map[string]bool{"schema": true}, tally.UntestedPackages, "the package with no tests is not the one that embeds the file")

@@ -873,7 +873,7 @@ func TestAnEditOfACaseIsAskedOfTheTestsThatReachItsSwitch(t *testing.T) {
 	}
 
 	var said strings.Builder
-	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, &said)
+	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, nil, &said)
 	require.NoError(t, err)
 	assert.Empty(t, tally.Survived, "an edit a test refuses survived:\n%s", said.String())
 	assert.Equal(t, len(plan), tally.Killed, "%s", said.String())
@@ -943,7 +943,7 @@ func TestNothing(t *testing.T) {}
 	}
 
 	var said strings.Builder
-	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, &said)
+	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, nil, &said)
 	require.NoError(t, err)
 	assert.Empty(t, tally.Survived, "an edit the child refuses survived:\n%s", said.String())
 }

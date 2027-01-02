@@ -58,6 +58,14 @@ func (u *Unbroken) recordWhole(dir string, took time.Duration) {
 	u.whole[absDir(dir)] = took
 }
 
+// alone is how long test, of the package in dir, took alone with nothing broken; 0 where it was
+// not measured.
+func (u *Unbroken) alone(dir, test string) time.Duration {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.tests[absDir(dir)][test]
+}
+
 // Allowance is how long one run of tests may take, and each test in it from when it starts.
 type Allowance struct {
 	// Run is 0 for no bound.

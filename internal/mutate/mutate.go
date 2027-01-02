@@ -70,6 +70,11 @@ type Mutation struct {
 	// test that runs the edit has been at each. Empty in a function with a goto (hasGoto), and
 	// every test is asked.
 	reach []place
+	// text is what the edit is made in - its expression or statement, or of SQL its line - and
+	// nth which of the edits alike in function, What and text it is in its file, from 0: what a
+	// hint knows it by (Hints), with no line in it.
+	text string
+	nth  int
 }
 
 func (m Mutation) String() string {
@@ -299,7 +304,7 @@ func plan(path string, changed map[int]bool, which exempts) ([]Mutation, error) 
 		out = append(out, Mutation{
 			File: path, Line: at, Func: name, What: m.what, Reason: reason,
 			Start: fset.Position(m.node.Pos()).Offset, End: fset.Position(m.node.End()).Offset, With: m.with,
-			site: m.site, role: m.role, reach: reach,
+			site: m.site, role: m.role, reach: reach, text: textOf(source, fset, m),
 		})
 	}
 
@@ -339,7 +344,36 @@ func plan(path string, changed map[int]bool, which exempts) ([]Mutation, error) 
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Line < out[j].Line })
+	number(out)
 	return out, nil
+}
+
+// textOf is the source an edit is made in: the whole of the node its site rewrites, so a swapped
+// operator is known by the expression it is in, and else what the edit replaces.
+func textOf(source []byte, fset *token.FileSet, m edit) string {
+	if m.site != nil {
+		return string(source[m.site.start:m.site.end])
+	}
+	return string(source[fset.Position(m.node.Pos()).Offset:fset.Position(m.node.End()).Offset])
+}
+
+// number gives each of ms, the edits of one file, its nth: its place, in the order of the file,
+// among those of the same function, What and text.
+func number(ms []Mutation) {
+	order := make([]int, len(ms))
+	for i := range ms {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := ms[order[i]], ms[order[j]]
+		return cmp.Or(a.Start-b.Start, a.End-b.End) < 0
+	})
+	seen := map[[3]string]int{}
+	for _, i := range order {
+		alike := [3]string{ms[i].Func, ms[i].What, ms[i].text}
+		ms[i].nth = seen[alike]
+		seen[alike]++
+	}
 }
 
 // reachOf is where a test that runs node has been: node, then the start of each statement of
@@ -843,6 +877,10 @@ type Answer struct {
 	Resource resourceError
 	// Took is how long the tests ran.
 	Took time.Duration
+	// hinted is, of a Killed, that the test a hint named refused the edit, and alone how long
+	// the test that refused it ran in a process of its own without the edit, where one did.
+	hinted bool
+	alone  time.Duration
 }
 
 // testArgs are a test binary's flags: every test, or only those named. No timeout of the binary's
@@ -977,6 +1015,9 @@ func confirm(ctx context.Context, a Answer, pkg string, asked []string, again, w
 		return a, nil
 	}
 	a.Outcome, a.Failure.Check = Killed, Confirmed
+	if len(only) == 1 {
+		a.alone = clean.Took
+	}
 	return a, nil
 }
 
@@ -1004,6 +1045,11 @@ type Asked struct {
 	slots     *Slots
 	baselines *importerBaselines
 	listed    *listings
+	// hints are who refused the edit before, asked first (Hints); reach is Reaching, asked for
+	// only once the edit builds and its hint did not refuse it, so that a package whose edits
+	// hints refuse is not measured.
+	hints *Hints
+	reach func() ([]string, error)
 }
 
 // Run builds the tests of the package the mutated file belongs to where its sources are, and runs
@@ -1034,6 +1080,14 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		return Answer{}, err
 	}
 	defer done()
+	if answer, refused := a.hinted(ctx, m, slots, ceiling); refused {
+		return answer, nil
+	}
+	if a.reach != nil {
+		if a.Reaching, err = a.reach(); err != nil {
+			return Answer{}, err
+		}
+	}
 	var runs []testRun
 	if tests && (a.Reaching == nil || len(a.Reaching) > 0) {
 		runs = append(runs, testRun{dir: dir, pkgs: []string{"."}, only: a.Reaching, what: "the package's tests"})
@@ -1075,6 +1129,73 @@ func Run(ctx context.Context, m Mutation, a Asked) (Answer, error) {
 		}
 	}
 	return Answer{Outcome: Survived, Said: saying()}, nil
+}
+
+// hinted asks the test a hint names about m, which a's overlay builds in: alone with the edit, in
+// a build of its own as every edit built alone is asked, and where it fails, without the edit in
+// another. Refused only where it failed the first and passed the second; whatever else happened,
+// the edit is asked as if it had no hint.
+func (a Asked) hinted(ctx context.Context, m Mutation, slots *Slots, ceiling time.Duration) (Answer, bool) {
+	h, own, ok := a.hints.of(m)
+	if !ok || a.Overlay == "" {
+		return Answer{}, false
+	}
+	set, importer := testRun{dir: m.Package(), pkgs: []string{"."}}, ""
+	if h.ByPackage != own {
+		set, importer = testRun{pkgs: []string{h.ByPackage}}, h.ByPackage
+	}
+	var took time.Duration
+	answer := Answer{Outcome: Survived}
+	if importer == "" || slices.Contains(a.Importers, importer) {
+		answer = func() Answer {
+			listed, err := a.listed.list(ctx, set.dir, append([]string{"-f", "{{.ImportPath}} {{.Dir}}"}, set.pkgs...)...)
+			if err != nil {
+				return Answer{Outcome: Survived}
+			}
+			path, pkgDir, _ := strings.Cut(strings.TrimSpace(string(listed)), " ")
+			allowed, only := h.allowance(ceiling), []string{h.ByTest}
+			answer, err := slots.ask(ctx, func(tree *Tree) (Answer, error) {
+				var said strings.Builder
+				ask := func(what, overlay string) (Answer, error) {
+					bin, err := tree.bin()
+					if err != nil {
+						return Answer{}, err
+					}
+					answer, err := runPackage(ctx, tree, bin, path, pkgDir, set.dir, what, only, allowed, overlay, &said)
+					took += answer.Took
+					return answer, err
+				}
+				with, err := ask("a hinted test, with the edit", a.Overlay)
+				if err != nil || with.Outcome != Killed || with.Failure.Test != h.ByTest {
+					return Answer{Outcome: Survived}, err
+				}
+				without, err := ask("a hinted test, without the edit", "")
+				return passedAlone(with, without, h.ByTest), err
+			})
+			if err != nil {
+				return Answer{Outcome: Survived}
+			}
+			return answer
+		}()
+	}
+	refused := answer.Outcome == Killed
+	a.hints.tried(refused, took)
+	if !refused {
+		return Answer{}, false
+	}
+	answer.Failure, answer.hinted = Failure{Package: importer, Test: h.ByTest, Check: Confirmed}, true
+	return answer, true
+}
+
+// passedAlone is what a hinted test says of an edit it failed with, as with says, once it ran
+// without: Killed where it ran then and passed, and Survived, which sends the edit on to be asked
+// as any other, where it did not - it fails whatever the edit, or is a test no longer.
+func passedAlone(with, without Answer, test string) Answer {
+	if _, ran := testTimes(without.Said)[test]; !ran || without.Outcome != Survived {
+		return Answer{Outcome: Survived}
+	}
+	with.alone = without.Took
+	return with
 }
 
 // testRun is one set of packages Run asks: the package's own tests, named from its directory, or

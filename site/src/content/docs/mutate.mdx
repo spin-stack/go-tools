@@ -202,6 +202,15 @@ rest. The cache keeps completed test failures. A later run asks inconclusive edi
 available resources can vary between runs. The cache is off by default. A run from scratch also
 accounts for files a test reads from outside its package.
 
+The same directory keeps hints: for each edit refused, the test that refused it. A later run over
+other code, such as a branch's next push, asks that test first, alone, with the edit and then
+without it. Where it fails the first and passes the second the edit is refused, and a package whose
+every edit is refused this way is not measured at all. A hint is never an answer: one that is
+wrong or cannot be read costs the time of one test, and the edit is asked as if it had none. The
+run says how many edits its hints refused, how many they missed and how long the hinted tests ran,
+and names the packages it did not measure, in which it looked for no test that fails with nothing
+broken.
+
 ## Running it
 
 It is on Task's PATH under go-tools' `task` ([Getting started](../start/)): a task runs
@@ -218,7 +227,7 @@ cache that keeps a pull request's refused edits for its next run.
 | `-j` | half the CPUs | how many edits run at once |
 | `-timeout` | `5m` | how long one package's tests may take at most; a test or a run is stopped sooner, at four times what it took unbroken plus 10s |
 | `-mem` | its share of free memory | GiB a build or test job and its child processes may hold. A negative value disables the per-job memory limit on Linux. |
-| `-cache` | none | a directory to keep refused edits in between runs |
+| `-cache` | none | a directory to keep refused edits in between runs, and the test that refused each |
 | `-stale-exempts` | | report and fail on `mutate-exempt` reasons over nothing |
 | `-exempts` | | ask the tests about every edit a `mutate-exempt` reason covers, and fail on one they refuse |
 | `-shard` | none | `i/n`: ask only the i-th of n shares of the edits, about the same size, so n machines split one run: a package stays in one share unless it holds more than one, and is then dealt in pieces of a quarter of a share |

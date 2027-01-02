@@ -81,6 +81,34 @@ func TestACacheAsksOnlyWhatARunOverTheSameCodeDidNot(t *testing.T) {
 	assert.NotContains(t, out, "  refused   ", "an edit the cache holds is asked again")
 }
 
+// A push changes the code a refusal was read from, so the cache answers nothing of it; the edits
+// are where they were, and each is asked first of the test that refused it before. The run says
+// what its hints did.
+func TestARunOverOtherCodeAsksTheTestsThatRefusedBefore(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the tests of a module of its own, once for each edit")
+	}
+	repo, put := example(t)
+	put("answer/limiter_test.go", "limiter_test.go")
+	cache := t.TempDir()
+	args := []string{"-base", "HEAD~1", "-j", "1", "-cache", cache}
+
+	status, out, _ := mutateIn(t, repo, args...)
+	assert.Equal(t, 0, status, "%s", out)
+	assert.Contains(t, out, "mutate: hints refused 0 edit(s) and missed 0, in 0s of hinted tests; 2 kept for the next run\n")
+
+	tests, err := os.ReadFile(filepath.Join(repo, "limiter_test.go"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "limiter_test.go"), append(tests, "\n// Pushed again.\n"...), 0o600))
+	status, out, _ = mutateIn(t, repo, args...)
+	assert.Equal(t, 0, status, "%s", out)
+	assert.Contains(t, out, fmt.Sprintf("mutate: 0 refused by a run over the same code already (%s); asking about 2\n", cache))
+	assert.Regexp(t, `(?m)^mutate: hints refused 2 edit\(s\) and missed 0, in \d+s of hinted tests; 2 kept for the next run$`, out)
+	assert.Regexp(t, `(?m)^  refused   .* \(by TestA\w+, as hinted\)$`, out)
+	assert.Contains(t, out, "was not looked for in this run: .\n")
+	assert.Contains(t, out, "mutate: 2 refused, 0 survived")
+}
+
 func TestAResourceLimitCannotPassTheGate(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("requires Linux process accounting")
