@@ -114,7 +114,7 @@ func TestEveryEditIsCountedAsTheTestsAnswered(t *testing.T) {
 		chosen[i].ID = i + 1
 	}
 	var said strings.Builder
-	tally, err := mutate.RunAll(t.Context(), chosen, nil, "2m", 2, &said)
+	tally, err := mutate.RunAll(t.Context(), chosen, nil, "2m", 2, nil, &said)
 	require.NoError(t, err)
 
 	var double, unchecked int
@@ -166,7 +166,7 @@ func TestATestThatAlwaysFailsRefusesNothing(t *testing.T) {
 		plan[i].ID = i + 1
 	}
 	var said strings.Builder
-	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, &said)
+	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, nil, &said)
 	require.Error(t, err, "a run with a test that fails with nothing broken passed")
 	assert.Contains(t, err.Error(), dir+": TestBroken")
 	assert.Equal(t, []string{dir + ": TestBroken"}, tally.Broken)
@@ -200,7 +200,7 @@ func TestAnImporterTestThatAlwaysFailsRefusesNothing(t *testing.T) {
 		plan[i].ID = i + 1
 	}
 	var said strings.Builder
-	tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use"}}, "2m", 2, &said)
+	tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use"}}, "2m", 2, nil, &said)
 	require.Error(t, err, "a run reached an importer with a broken baseline: %s", said.String())
 	assert.Contains(t, err.Error(), "./use: TestBroken")
 	assert.Equal(t, []string{"./use: TestBroken"}, tally.Broken)
@@ -218,7 +218,7 @@ func TestValues(t *testing.T) {
 }
 `), 0o600))
 	for _, jobs := range []int{1, 2} {
-		tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use"}}, "2m", jobs, &said)
+		tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use"}}, "2m", jobs, nil, &said)
 		require.NoError(t, err)
 		assert.Empty(t, tally.Broken)
 		assert.Len(t, tally.Refused, len(plan))
@@ -264,7 +264,7 @@ func TestAPackageWithNoTestsIsAskedThroughItsImporters(t *testing.T) {
 		return 0
 	}
 	runs, builds := counted("schema: run an importer's tests, unbroken"), counted("alone: build an importer's tests, unbroken")
-	tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use", "./also"}}, "2m", 2, &said)
+	tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": {"./use", "./also"}}, "2m", 2, nil, &said)
 	require.NoError(t, err)
 	assert.Equal(t, 1, counted("schema: run an importer's tests, unbroken")-runs, "every edit shares the same importer baseline")
 	assert.Equal(t, builds, counted("alone: build an importer's tests, unbroken"), "the baseline ran the schema's binary, and built none of its own")
@@ -277,7 +277,7 @@ func TestAPackageWithNoTestsIsAskedThroughItsImporters(t *testing.T) {
 // there has no overlay.
 func TestAnEditThatCannotBeAskedIsAnError(t *testing.T) {
 	gone := mutate.Mutation{ID: 1, File: filepath.Join(t.TempDir(), "gone.go"), Func: "F", What: "+ becomes -"}
-	_, err := mutate.RunAll(t.Context(), []mutate.Mutation{gone}, nil, "1m", 1, &strings.Builder{})
+	_, err := mutate.RunAll(t.Context(), []mutate.Mutation{gone}, nil, "1m", 1, nil, &strings.Builder{})
 	assert.Error(t, err)
 }
 
@@ -298,7 +298,7 @@ func TestATestThatWritesInItsDirectoryWritesInACopyOfItsOwn(t *testing.T) {
 		plan[i].ID = i + 1
 	}
 	var said strings.Builder
-	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, &said)
+	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, nil, &said)
 	require.NoError(t, err)
 	assert.Equal(t, len(plan), tally.Killed, "an edit that stops Save writing the note was let through: %s", said.String())
 	assert.Empty(t, tally.Survived, said.String())
@@ -369,7 +369,7 @@ func TestAnEditItsOwnTestsLetThroughIsAskedOfItsImporters(t *testing.T) {
 		plan[i].ID = i + 1
 	}
 	var said strings.Builder
-	tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": importers}, "2m", 2, &said)
+	tally, err := mutate.RunAll(t.Context(), plan, map[string][]string{"lib": importers}, "2m", 2, nil, &said)
 	require.NoError(t, err)
 	assert.Equal(t, len(plan), tally.Killed, "Double's edits are refused by use, after lib and also let them through: %s", said.String())
 
@@ -426,7 +426,7 @@ func TestAnImporterTestThatFailsWithoutTheEditRefusesNothing(t *testing.T) {
 			m := editOf(t, filepath.Join("lib", "lib.go"), c.line, "1 becomes 2")
 			m.ID = 1
 			var said strings.Builder
-			tally, err := mutate.RunAll(t.Context(), []mutate.Mutation{m}, map[string][]string{"lib": {"./caller"}}, "2m", 1, &said)
+			tally, err := mutate.RunAll(t.Context(), []mutate.Mutation{m}, map[string][]string{"lib": {"./caller"}}, "2m", 1, nil, &said)
 			require.NoError(t, err, "%s", said.String())
 			require.Contains(t, said.String(), "  lib: "+c.built+"\n")
 			assert.Zero(t, tally.Killed, "an edit nothing observes was refused by a test that fails without it: %s", said.String())
@@ -449,7 +449,7 @@ func TestAnImporterTestThatRefusesAnEditIsNamed(t *testing.T) {
 		edits[i].ID = i + 1
 	}
 	var said strings.Builder
-	tally, err := mutate.RunAll(t.Context(), edits, map[string][]string{"lib": {"./caller"}}, "2m", 1, &said)
+	tally, err := mutate.RunAll(t.Context(), edits, map[string][]string{"lib": {"./caller"}}, "2m", 1, nil, &said)
 	require.NoError(t, err, "%s", said.String())
 	require.Contains(t, said.String(), "  lib: 1 edit(s) in one binary, 1 built alone\n")
 	assert.Equal(t, 2, tally.Killed, "%s", said.String())
@@ -537,7 +537,7 @@ func TestEachTestProcessHasATemporaryDirectoryOfItsOwn(t *testing.T) {
 	require.Positive(t, double)
 	require.Positive(t, half)
 	var said strings.Builder
-	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, &said)
+	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, nil, &said)
 	require.NoError(t, err)
 	assert.Equal(t, double, tally.Killed, "only Double's edits are refused: %s", said.String())
 	assert.Len(t, tally.Survived, half, "Half's edits, which nothing checks, were refused by a claim another run made: %s", said.String())
@@ -588,7 +588,7 @@ func TestADirectoryGitIgnoresIsNotSharedWithTheCopies(t *testing.T) {
 	require.Positive(t, double)
 	require.Positive(t, half)
 	var said strings.Builder
-	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, &said)
+	tally, err := mutate.RunAll(t.Context(), plan, nil, "2m", 2, nil, &said)
 	require.NoError(t, err)
 	assert.Equal(t, double, tally.Killed, "only Double's edits are refused: %s", said.String())
 	assert.Len(t, tally.Survived, half, "Half's edits, which nothing checks, were refused by a claim another copy made: %s", said.String())
@@ -642,7 +642,7 @@ func TestACancelledRunStopsItsTestsAndCountsNothing(t *testing.T) {
 	}()
 	var said strings.Builder
 	started := time.Now()
-	tally, err := mutate.RunAll(ctx, plan, nil, "2m", 1, &said)
+	tally, err := mutate.RunAll(ctx, plan, nil, "2m", 1, nil, &said)
 	require.ErrorIs(t, err, context.Canceled, "said: %s", said.String())
 	assert.Less(t, time.Since(started), 30*time.Second, "the test binary asked about the edit was not stopped")
 	assert.Zero(t, tally.Killed, "an edit was counted as refused: %s", said.String())

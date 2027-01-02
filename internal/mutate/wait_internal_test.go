@@ -68,7 +68,7 @@ func TestAnEditThatHangsItsTestIsStoppedAtItsAllowance(t *testing.T) {
 	dir, pid, m := settles(t, time.Second, 0, true, "- becomes +")
 	started := time.Now()
 	var said strings.Builder
-	tally, err := RunAll(t.Context(), []Mutation{m}, nil, "10m", 1, &said)
+	tally, err := RunAll(t.Context(), []Mutation{m}, nil, "10m", 1, nil, &said)
 	if err == nil || !strings.Contains(err.Error(), "1 inconclusive edit") {
 		t.Fatalf("a stopped test run returned %v", err)
 	}
@@ -131,7 +131,7 @@ func TestASlowTestIsAllowedItsOwnTime(t *testing.T) {
 	// An edit the test does not see, since it checks no count: no settling at all.
 	_, _, m := settles(t, 0, 2*time.Second, false, "> becomes <=")
 	var said strings.Builder
-	tally, err := RunAll(t.Context(), []Mutation{m}, nil, "10m", 1, &said)
+	tally, err := RunAll(t.Context(), []Mutation{m}, nil, "10m", 1, nil, &said)
 	if err != nil {
 		t.Fatal(err)
 	}

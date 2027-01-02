@@ -51,7 +51,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Off unless named: a run from scratch is the one that can be trusted with a file a test
 	// reads from outside its package (mutate.Cache says why).
 	shardOf := fs.String("shard", "", "i/n: ask only the i-th of n shares of the edits, each share whole packages of about the same count of edits; empty for all")
-	cacheDir := fs.String("cache", "", "a directory keeping the edits refused, except those stopped for their time, so a run over the same code asks only about the rest; empty for none")
+	cacheDir := fs.String("cache", "", "a directory keeping the edits refused, except those stopped for their time, so a run over the same code asks only about the rest, "+
+		"and beside them the test that refused each, which a run over other code asks first; empty for none")
 	textOf := fs.String("text", "", "comma-separated path.Match patterns, from the repository's root, of the files a package embeds that are SQL: their changed lines are broken too; empty for none")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -110,10 +111,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := confine(ctx, stdout); err != nil {
 		return failed(err)
 	}
+	var hints *mutate.Hints
+	if cache != nil {
+		hints = mutate.OpenHints(*cacheDir)
+	}
 	started := time.Now()
-	t, err := mutate.RunAll(ctx, chosen, importers, *timeout, *jobs, stdout)
+	t, err := mutate.RunAll(ctx, chosen, importers, *timeout, *jobs, hints, stdout)
 	// Whether or not the run could ask every edit: one that failed is the one whose time is asked about.
 	reportCosts(stdout, time.Since(started))
+	reportHints(stdout, hints)
 	if err != nil {
 		return failed(err)
 	}
@@ -245,6 +251,24 @@ func reportCosts(stdout io.Writer, took time.Duration) {
 		_, _ = fmt.Fprintf(tw, "  %s\t%s\t%d×\t%s\n", c.Package, c.Test, c.N, c.Took.Round(100*time.Millisecond))
 	}
 	_ = tw.Flush()
+}
+
+// reportHints says what the run's hints did, where it had a store for them: nothing in it is an
+// answer, so what it could not read or write is said and fails nothing.
+func reportHints(stdout io.Writer, hints *mutate.Hints) {
+	if hints == nil {
+		return
+	}
+	sayHints(stdout, hints.Stats())
+}
+
+// sayHints is reportHints' lines for what a run's hints counted.
+func sayHints(stdout io.Writer, s mutate.HintStats) {
+	_, _ = fmt.Fprintf(stdout, "mutate: hints refused %d edit(s) and missed %d, in %s of hinted tests; %d kept for the next run\n",
+		s.Refused, s.Missed, s.Took.Round(time.Second), s.Kept)
+	if s.Unreadable+s.Unwritten > 0 {
+		_, _ = fmt.Fprintf(stdout, "  %d hint(s) could not be read, and were taken as none; %d could not be written\n", s.Unreadable, s.Unwritten)
+	}
 }
 
 // plan is every edit of the changed lines, and the changed files in order.

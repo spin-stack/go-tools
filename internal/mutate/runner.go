@@ -32,8 +32,14 @@ type Tally struct {
 	// Wrote are the files the tests left, changed or removed where they ran, by their paths in
 	// the source, which none of them was written to (Tree).
 	Wrote []string
-	// Broken are the tests that fail with nothing broken, as "<package dir>: <test>", sorted.
+	// Broken are the tests that fail with nothing broken, as "<package dir>: <test>", sorted: of
+	// the packages measured, which Unmeasured are not.
 	Broken []string
+	// Hinted is how many of Killed a hinted test refused (Hints). Unmeasured are the packages,
+	// sorted, whose edits hints refused before their own tests were measured (Cover): no test of
+	// theirs that fails with nothing broken was looked for.
+	Hinted     int
+	Unmeasured []string
 }
 
 // result is what the tests did about one mutation.
@@ -48,7 +54,13 @@ type result struct {
 // an edit the schema could not build is built alone, through an overlay of its own. Each
 // package's coverage is measured once, for both. Once ctx is cancelled no edit is asked, and the
 // run fails with what cancelled it.
-func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]string, timeout string, jobs int, w io.Writer) (Tally, error) {
+//
+// With hints, where it is given any, each edit is asked first of the test
+// that refused it in a run before, alone, and every refusal of this run is kept for the next. A
+// package's coverage is measured when the first of its edits is asked past its hint, so not at
+// all where hints refuse every one that builds; its tests that fail with nothing broken are then
+// not looked for, and the run says of which packages.
+func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]string, timeout string, jobs int, hints *Hints, w io.Writer) (Tally, error) {
 	ceiling, err := time.ParseDuration(timeout)
 	if err != nil {
 		return Tally{}, fmt.Errorf("mutate: the timeout %q: %w", timeout, err)
@@ -80,23 +92,14 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 	for i, dir := range dirs {
 		wg.Go(func() {
 			p := pkgRun{dir: dir, work: filepath.Join(work, strconv.Itoa(i)), timeout: timeout, ceiling: ceiling,
-				unbroken: unbroken, slots: slots, builds: b, importers: importers[filepath.ToSlash(dir)], baselines: baselines, listed: listed, results: results, out: w}
+				unbroken: unbroken, slots: slots, builds: b, importers: importers[filepath.ToSlash(dir)], baselines: baselines, listed: listed, hints: hints, results: results, out: w}
 			p.run(ctx, byDir[dir], covers)
 		})
 	}
 	go func() { wg.Wait(); close(results) }()
 
 	t := Tally{UntestedPackages: map[string]bool{}}
-	var firstErr error
-	for r := range results {
-		if r.err != nil {
-			if !errors.Is(r.err, errBrokenImporter) {
-				firstErr = cmp.Or(firstErr, r.err)
-			}
-			continue
-		}
-		t.count(r.m, r.answer, w)
-	}
+	unmeasured, firstErr := t.gather(results, hints, unbroken, w)
 	sort.Slice(t.Survived, func(i, j int) bool { return t.Survived[i].String() < t.Survived[j].String() })
 	// Every process is done, so every tree is back.
 	t.Wrote = slots.Wrote()
@@ -104,13 +107,19 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 		_, _ = fmt.Fprintf(w, "  the tests left or changed these in their copy of the module, and not in the source: %s\n",
 			strings.Join(t.Wrote, ", "))
 	}
-	// Every package's coverage is measured by now: each run asked for it before its first edit.
+	// Every package's coverage that is measured at all is by now: every edit is answered.
 	for dir, c := range covers.by {
+		delete(unmeasured, dir)
 		if c.c != nil {
 			for test := range c.c.failing {
 				t.Broken = append(t.Broken, dir+": "+test)
 			}
 		}
+	}
+	t.Unmeasured = slices.Sorted(maps.Keys(unmeasured))
+	if len(t.Unmeasured) > 0 {
+		_, _ = fmt.Fprintf(w, "  hints refused the edits of these before their tests were measured, so a test of theirs that fails "+
+			"with nothing broken was not looked for in this run: %s\n", strings.Join(t.Unmeasured, ", "))
 	}
 	for _, baseline := range baselines.byDir {
 		t.Broken = append(t.Broken, baseline().broken...)
@@ -133,13 +142,46 @@ func RunAll(ctx context.Context, chosen []Mutation, importers map[string][]strin
 	return t, firstErr
 }
 
+// gather counts every result as it comes and keeps a hint of each refusal. It returns the packages
+// a hint refused an edit of, and the first error that is not an importer's own breakage.
+func (t *Tally) gather(results <-chan result, hints *Hints, unbroken *Unbroken, w io.Writer) (map[string]bool, error) {
+	unmeasured := map[string]bool{}
+	var firstErr error
+	for r := range results {
+		if r.err != nil {
+			if !errors.Is(r.err, errBrokenImporter) {
+				firstErr = cmp.Or(firstErr, r.err)
+			}
+			continue
+		}
+		t.count(r.m, r.answer, w)
+		if r.answer.Outcome != Killed {
+			continue
+		}
+		alone := r.answer.alone
+		if alone == 0 && r.answer.Failure.Package == "" {
+			alone = unbroken.alone(r.m.Package(), r.answer.Failure.Test)
+		}
+		hints.keep(r.m, r.answer.Failure.Package, r.answer.Failure.Test, alone)
+		if r.answer.hinted {
+			unmeasured[r.m.Package()] = true
+		}
+	}
+	return unmeasured, firstErr
+}
+
 // count adds what the tests did about m to t, and says it to w.
 func (t *Tally) count(m Mutation, a Answer, w io.Writer) {
 	switch a.Outcome {
 	case Killed:
 		t.Killed++
 		t.Refused = append(t.Refused, m)
-		_, _ = fmt.Fprintf(w, "  refused   %s (by %s)\n", m, a.Failure)
+		how := ""
+		if a.hinted {
+			t.Hinted++
+			how = ", as hinted"
+		}
+		_, _ = fmt.Fprintf(w, "  refused   %s (by %s%s)\n", m, a.Failure, how)
 	case Flaky:
 		t.Flaky = append(t.Flaky, m)
 		how := "passed when asked again"
@@ -333,6 +375,7 @@ type pkgRun struct {
 	importers []string
 	baselines *importerBaselines
 	listed    *listings
+	hints     *Hints
 	results   chan<- result
 	out       io.Writer
 }
@@ -357,22 +400,22 @@ func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
 		s = &Schema{Alone: ms}
 	}
 	_, _ = fmt.Fprintf(p.out, "  %s: %d edit(s) in one binary, %d built alone\n", p.dir, len(s.Built), len(s.Alone))
-	// The package as it is says which tests reach a line: the schema moves none.
-	var c *Coverage
-	if s.Binary != "" || len(s.Alone) > 0 {
-		var err error
-		c, err = covers.of(ctx, p.dir)
-		if err != nil {
-			for _, m := range ms {
-				p.results <- result{m: m, err: err}
-			}
-			return
+	// The package as it is says which tests reach a line: the schema moves none. Measured when
+	// the first edit is asked past its hint, once, under the run's context and not that edit's.
+	reaching := func(m Mutation) ([]string, error) {
+		if s.Binary == "" && len(s.Alone) == 0 {
+			return nil, nil
 		}
+		c, err := covers.of(ctx, p.dir)
+		if err != nil || c == nil {
+			return nil, err
+		}
+		return c.Reaching(m), nil
 	}
 	var wg sync.WaitGroup
 	for _, m := range s.Built {
 		wg.Go(func() {
-			answer, err := p.built(ctx, m, s, c)
+			answer, err := p.built(ctx, m, s, reaching)
 			p.results <- stopped(ctx, result{m: m, answer: answer, err: err})
 		})
 	}
@@ -381,7 +424,8 @@ func (p pkgRun) run(ctx context.Context, ms []Mutation, covers *coverages) {
 			// Run takes a slot for each run of tests it starts: holding one here while it waited
 			// for another, for an importer, would let edits alone hold every slot and wait for ever.
 			answer, err := runAlone(ctx, m, filepath.Join(p.work, "alone-"+strconv.Itoa(i)),
-				Asked{Timeout: p.timeout, Unbroken: p.unbroken, Importers: m.importersOf(p.importers), slots: p.slots, baselines: p.baselines, listed: p.listed}, c, p.out)
+				Asked{Timeout: p.timeout, Unbroken: p.unbroken, Importers: m.importersOf(p.importers), slots: p.slots, baselines: p.baselines, listed: p.listed,
+					hints: p.hints, reach: func() ([]string, error) { return reaching(m) }}, nil, p.out)
 			p.results <- stopped(ctx, result{m: m, answer: answer, err: err})
 		})
 	}
@@ -403,16 +447,20 @@ func stoppedEarly(ctx context.Context) error {
 	return fmt.Errorf("mutate: stopped before every edit was asked: %w", ctx.Err())
 }
 
-// built puts m, which is in s's binary, to the package's tests that reach it, then to each
-// importer's tests, built once with the same schema: a survivor pays for the second.
-func (p pkgRun) built(ctx context.Context, m Mutation, s *Schema, c *Coverage) (Answer, error) {
+// built puts m, which is in s's binary, to the test its hint names, then to the package's tests
+// that reach it, then to each importer's tests, built once with the same schema: a survivor pays
+// for the last.
+func (p pkgRun) built(ctx context.Context, m Mutation, s *Schema, reach func(Mutation) ([]string, error)) (Answer, error) {
 	if s.Binary == "" && len(p.importers) == 0 {
 		return Answer{Outcome: Untested}, nil
 	}
+	if answer, refused := p.hinted(ctx, m, s); refused {
+		return answer, nil
+	}
 	if s.Binary != "" {
-		var reaching []string
-		if c != nil {
-			reaching = c.Reaching(m)
+		reaching, err := reach(m)
+		if err != nil {
+			return Answer{}, err
 		}
 		// Every test where coverage could not say which reach the edit; else those that do, in
 		// groups side by side (Unbroken.packed).
@@ -438,6 +486,49 @@ func (p pkgRun) built(ctx context.Context, m Mutation, s *Schema, c *Coverage) (
 			return p.askImporter(ctx, tree, p.importers[i], bin, dir, m.ID)
 		})
 	})
+}
+
+// hinted asks the test a hint names about m, which is in s's binary: alone with the edit switched
+// on, and where it fails, with none. Refused only where it failed the first and passed the second;
+// whatever else happened, the edit is asked as if it had no hint. An importer's test is asked in
+// the importer's binary with the schema, which no baseline of the importer is run for.
+func (p pkgRun) hinted(ctx context.Context, m Mutation, s *Schema) (Answer, bool) {
+	h, own, ok := p.hints.of(m)
+	if !ok {
+		return Answer{}, false
+	}
+	bin, dir, importer := s.Binary, p.dir, ""
+	if h.ByPackage != own {
+		bin, importer = "", h.ByPackage
+		if slices.Contains(m.importersOf(p.importers), importer) {
+			bin, dir = p.builds.importer(p.dir, importer, s.Overlay)
+		}
+	}
+	var took time.Duration
+	answer := Answer{Outcome: Survived}
+	if bin != "" {
+		allowed, only := h.allowance(p.ceiling), []string{h.ByTest}
+		asked, err := p.slots.ask(ctx, func(tree *Tree) (Answer, error) {
+			with, err := ask(ctx, tree, "hint: run the hinted test, with the edit", bin, dir, m.ID, allowed, only)
+			took += with.Took
+			if err != nil || with.Outcome != Killed || with.Failure.Test != h.ByTest {
+				return Answer{Outcome: Survived}, err
+			}
+			without, err := ask(ctx, tree, "hint: run the hinted test, without the edit", bin, dir, 0, allowed, only)
+			took += without.Took
+			return passedAlone(with, without, h.ByTest), err
+		})
+		if err == nil {
+			answer = asked
+		}
+	}
+	refused := answer.Outcome == Killed
+	p.hints.tried(refused, took)
+	if !refused {
+		return Answer{}, false
+	}
+	answer.Failure, answer.hinted = Failure{Package: importer, Test: h.ByTest, Check: Confirmed}, true
+	return answer, true
 }
 
 // first asks n side by side, and answers the first refusal or error once it has stopped the rest,

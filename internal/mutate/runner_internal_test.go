@@ -60,7 +60,7 @@ func TestAnEditWithNoCoverageIsAskedOfEveryTest(t *testing.T) {
 	}
 	p := pkgRun{dir: dir, timeout: "2m", ceiling: 2 * time.Minute, slots: NewSlots(t.TempDir(), 1)}
 	for _, m := range s.Built {
-		if got, err := p.built(t.Context(), m, s, nil); err != nil || got.Outcome != Killed {
+		if got, err := p.built(t.Context(), m, s, func(Mutation) ([]string, error) { return nil, nil }); err != nil || got.Outcome != Killed {
 			t.Errorf("%s: %v (%v) with no coverage, want refused by the test nobody measured", m, got, err)
 		}
 	}
@@ -108,7 +108,7 @@ func TestAnEditThatAllocatesForEverIsInconclusive(t *testing.T) {
 	store := t.TempDir()
 	cache := lookUp(t, store, plan)
 	var said strings.Builder
-	tally, err := RunAll(t.Context(), plan, nil, "2m", 1, &said)
+	tally, err := RunAll(t.Context(), plan, nil, "2m", 1, nil, &said)
 	if err == nil || !strings.Contains(err.Error(), "1 inconclusive edit") {
 		t.Fatalf("a stopped test run returned %v", err)
 	}

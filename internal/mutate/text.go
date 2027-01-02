@@ -130,7 +130,14 @@ func planText(path, pkg string, changed map[int]bool, which exempts) ([]Mutation
 	}
 	lines := strings.Split(string(source), "\n")
 	var out []Mutation
+	// Among every edit of the file, changed or not: the lines a change touches are not what an
+	// edit is known by (Mutation.nth).
+	alike := map[[3]string]int{}
 	for _, e := range sqlEdits(string(source)) {
+		text := strings.TrimSpace(lines[e.line-1])
+		known := [3]string{lead(lines[e.line-1]), e.what, text}
+		nth := alike[known]
+		alike[known]++
 		if changed != nil && !changed[e.line] {
 			continue
 		}
@@ -140,7 +147,7 @@ func planText(path, pkg string, changed map[int]bool, which exempts) ([]Mutation
 		}
 		out = append(out, Mutation{
 			File: path, Pkg: pkg, Line: e.line, Func: lead(lines[e.line-1]), What: e.what, Reason: reason,
-			Start: e.start, End: e.end, With: e.with,
+			Start: e.start, End: e.end, With: e.with, text: text, nth: nth,
 		})
 	}
 	return out, nil
