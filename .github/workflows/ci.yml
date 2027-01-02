@@ -30,8 +30,9 @@ jobs:
     name: Gate
     runs-on: ubuntu-latest
     # A ceiling, not a budget: a `go test` that deadlocks would otherwise hold the runner for six
-    # hours without printing a failure.
-    timeout-minutes: 15
+    # hours without printing a failure. 30 and not 15: a change to mutate itself is asked of
+    # mutate's own tests, each of which runs a module's, and 15 ran out with 93 of 200 edits asked.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
