@@ -509,14 +509,15 @@ func (p pkgRun) hinted(ctx context.Context, m Mutation, s *Schema) (Answer, bool
 	if bin != "" {
 		allowed, only := h.allowance(p.ceiling), []string{h.ByTest}
 		asked, err := p.slots.ask(ctx, func(tree *Tree) (Answer, error) {
-			with, err := ask(ctx, tree, "hint: run the hinted test, with the edit", bin, dir, m.ID, allowed, only)
-			took += with.Took
-			if err != nil || with.Outcome != Killed || with.Failure.Test != h.ByTest {
-				return Answer{Outcome: Survived}, err
-			}
-			without, err := ask(ctx, tree, "hint: run the hinted test, without the edit", bin, dir, 0, allowed, only)
-			took += without.Took
-			return passedAlone(with, without, h.ByTest), err
+			return askHinted(h.ByTest, func(edit bool) (Answer, error) {
+				what, id := "hint: run the hinted test, without the edit", 0
+				if edit {
+					what, id = "hint: run the hinted test, with the edit", m.ID
+				}
+				answer, err := ask(ctx, tree, what, bin, dir, id, allowed, only)
+				took += answer.Took
+				return answer, err
+			})
 		})
 		if err == nil {
 			answer = asked

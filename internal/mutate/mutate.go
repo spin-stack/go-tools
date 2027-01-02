@@ -357,17 +357,15 @@ func textOf(source []byte, fset *token.FileSet, m edit) string {
 	return string(source[fset.Position(m.node.Pos()).Offset:fset.Position(m.node.End()).Offset])
 }
 
-// number gives each of ms, the edits of one file, its nth: its place, in the order of the file,
-// among those of the same function, What and text.
+// number gives each of ms, the edits of one file, its nth: its place, in the order of the file
+// and whatever order ms is in, among those of the same function, What and text.
 func number(ms []Mutation) {
 	order := make([]int, len(ms))
 	for i := range ms {
 		order[i] = i
 	}
-	sort.SliceStable(order, func(i, j int) bool {
-		a, b := ms[order[i]], ms[order[j]]
-		return cmp.Or(a.Start-b.Start, a.End-b.End) < 0
-	})
+	// Two edits alike are of two nodes with the same text, and no two of those start together.
+	sort.SliceStable(order, func(i, j int) bool { return ms[order[i]].Start < ms[order[j]].Start })
 	seen := map[[3]string]int{}
 	for _, i := range order {
 		alike := [3]string{ms[i].Func, ms[i].What, ms[i].text}
@@ -1165,12 +1163,12 @@ func (a Asked) hinted(ctx context.Context, m Mutation, slots *Slots, ceiling tim
 					took += answer.Took
 					return answer, err
 				}
-				with, err := ask("a hinted test, with the edit", a.Overlay)
-				if err != nil || with.Outcome != Killed || with.Failure.Test != h.ByTest {
-					return Answer{Outcome: Survived}, err
-				}
-				without, err := ask("a hinted test, without the edit", "")
-				return passedAlone(with, without, h.ByTest), err
+				return askHinted(h.ByTest, func(edit bool) (Answer, error) {
+					if edit {
+						return ask("a hinted test, with the edit", a.Overlay)
+					}
+					return ask("a hinted test, without the edit", "")
+				})
 			})
 			if err != nil {
 				return Answer{Outcome: Survived}
@@ -1187,15 +1185,22 @@ func (a Asked) hinted(ctx context.Context, m Mutation, slots *Slots, ceiling tim
 	return answer, true
 }
 
-// passedAlone is what a hinted test says of an edit it failed with, as with says, once it ran
-// without: Killed where it ran then and passed, and Survived, which sends the edit on to be asked
-// as any other, where it did not - it fails whatever the edit, or is a test no longer.
-func passedAlone(with, without Answer, test string) Answer {
+// askHinted is what test, the one a hint names, says of an edit: asked alone with the edit in
+// and, only where it is the test that failed then, without. Killed where it ran without and
+// passed; Survived, which sends the edit on to be asked as any other, whatever else happened - it
+// passed, ran out of its time, failed once and not again, is a test no longer, or fails whatever
+// the edit. A test that did not refuse is not run a second time.
+func askHinted(test string, ask func(edit bool) (Answer, error)) (Answer, error) {
+	with, err := ask(true)
+	if err != nil || with.Outcome != Killed || with.Failure.Test != test {
+		return Answer{Outcome: Survived}, err
+	}
+	without, err := ask(false)
 	if _, ran := testTimes(without.Said)[test]; !ran || without.Outcome != Survived {
-		return Answer{Outcome: Survived}
+		return Answer{Outcome: Survived}, err
 	}
 	with.alone = without.Took
-	return with
+	return with, err
 }
 
 // testRun is one set of packages Run asks: the package's own tests, named from its directory, or

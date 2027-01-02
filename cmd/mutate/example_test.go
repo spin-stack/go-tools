@@ -165,7 +165,7 @@ func TestClientFinishes(t *testing.T) {
 		assert.Equal(t, 2, status, "%s\n%s", out, stderr)
 		assert.Contains(t, out, "INCONCLUSIVE")
 		assert.Regexp(t, `(?m)^mutate: \S+, \S+ of CPU$`, out, "a run that failed says where its time went too")
-		assert.Contains(t, out, "schema: run one edit")
+		assert.Contains(t, out, "alone: run the importers' tests", "the run that stopped at the limit is not in what the run cost")
 		assert.NotContains(t, out, "  refused   ")
 		assert.Contains(t, out, "memory limit")
 		assert.Contains(t, stderr, "1 inconclusive edit")

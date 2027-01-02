@@ -105,6 +105,7 @@ func TestAnEditIsAskedFirstOfTheTestThatRefusedItBefore(t *testing.T) {
 		assert.Equal(t, "lib", key["package"])
 		assert.Equal(t, "lib/lib.go", key["file"])
 		by[fmt.Sprint(key["func"])] = fmt.Sprint(hint["by_package"], " ", hint["by_test"])
+		assert.Positive(t, hint["alone_ns"], "%s was kept without the time it took alone, its own package's or an importer's", hint["by_test"])
 	}
 	assert.Equal(t, map[string]string{"Double": "./lib TestDouble", "Wide": "./lib TestWide", "Twice": "./use TestFour"}, by)
 
