@@ -112,6 +112,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	started := time.Now()
 	t, err := mutate.RunAll(ctx, chosen, importers, *timeout, *jobs, stdout)
+	// Whether or not the run could ask every edit: one that failed is the one whose time is asked about.
+	reportCosts(stdout, time.Since(started))
 	if err != nil {
 		return failed(err)
 	}
@@ -121,7 +123,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		t.Killed += len(known)
 	}
-	reportCosts(stdout, time.Since(started))
 	reportCounts(stdout, t)
 	survived := t.Survived
 	if *exemptOnly {

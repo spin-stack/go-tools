@@ -136,6 +136,8 @@ func TestClientFinishes(t *testing.T) {
 		status, out, stderr := mutateIn(t, repo, append(slices.Clone(args), "-mem", "0.125")...)
 		assert.Equal(t, 2, status, "%s\n%s", out, stderr)
 		assert.Contains(t, out, "INCONCLUSIVE")
+		assert.Regexp(t, `(?m)^mutate: \S+, \S+ of CPU$`, out, "a run that failed says where its time went too")
+		assert.Contains(t, out, "schema: run one edit")
 		assert.NotContains(t, out, "  refused   ")
 		assert.Contains(t, out, "memory limit")
 		assert.Contains(t, stderr, "1 inconclusive edit")
